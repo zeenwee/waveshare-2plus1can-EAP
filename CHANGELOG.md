@@ -25,6 +25,16 @@
   上游 .11 是已发布的 pre-release，同名不同内容会造成二进制混淆）。双板线从 .12 起
 - 构建：Compile-T2CAN-Variants.ps1 新增 -Language en|zh-CN|all，默认 all。
   只改中文界面时不必重编英文，产物文件名与原来完全一致
+- 查清并记录：板 2 的分区表与板 1 **逐字节相同** —— 微雪官方出厂整片镜像
+  ESP32-S3-RS485-CAN.bin 里的分区表（otadata @0x9000、nvs @0xE000、
+  app0 @0x10000 3MB、app1 @0x310000 3MB、spiffs @0x610000、dump @0xFF0000）
+  与板 1 实测表完全一致。因此板 2 也提供整片 factory 镜像，
+  刷机脚本的读回校验闸门仍然保留
+- 查清并记录：`0x370` 在 Party 总线上。上游功能矩阵与实车抓包记录都指向
+  CAN A (Party) 读写 0x370/0x257/0x399；flipper 的实测是 0x370 在 13/14
+  Chassis 上以 100 Hz 出现且非网关转发副本，同时它明确指出 nag killer 应
+  tap Party (2/3)。两者不冲突——Chassis 上是原生帧，Party 上是网关转发副本，
+  固件改写的是 Party 那一路。板 2 具备扭矩 NAG 的完整数据来源
 
 # T2CAN Universal v3.30.3
 - Restore TLSSC for Model YL

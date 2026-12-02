@@ -22,10 +22,10 @@
       "can_b": "ESP32-S3 TWAI (GPIO 15/16)",
       "topology": "PARTY_ONLY",
       "x179_pins": "2/3 Party",
-      "factory_image": "no - read this board's own partition table at 0x8000 first"
+      "factory_image": "yes - partition table measured against the official Waveshare factory image (ESP32-S3-RS485-CAN.bin), byte-identical to board 1's"
     }
   },
-  "validation": "Dual-board build: compiled and regression-tested, NOT yet validated on a car. Which bus carries 0x370 is still undetermined, so board 2's only feature (torque NAG) is not confirmed to work.",
+  "validation": "Dual-board build: compiled and regression-tested, NOT yet validated on a car. Board 2's partition table was read from the official Waveshare factory image and matches board 1's byte for byte, so the whole-flash image is safe to use. Which bus carries 0x370 is still undetermined, so board 2's only feature (torque NAG) is not confirmed to work.",
   "files": {
     "T2CAN-ws2ch-v3.30.3-ws2ch.12-en.app.bin": {
       "bytes": 1819792,
@@ -73,6 +73,22 @@
       "purpose": "首次烧录或救砖 / First flash or recovery (0x0)",
       "offset": "0x0",
       "board": "ws2ch",
+      "lang": "zh"
+    },
+    "T2CAN-wsrs485-v3.30.3-ws2ch.12-en.factory.bin": {
+      "bytes": 1877888,
+      "sha256": "7072970ecbafbf44dccec15cdf63fecc14a75cc96e8dc8cabb370ca357f76029",
+      "purpose": "首次烧录或救砖 / First flash or recovery (0x0)",
+      "offset": "0x0",
+      "board": "wsrs485",
+      "lang": "en"
+    },
+    "T2CAN-wsrs485-v3.30.3-ws2ch.12-zh.factory.bin": {
+      "bytes": 1881984,
+      "sha256": "1ceca54ceca828b28dfbeb53f888f316fdfcf94359056a71a7996b1002dbb95c",
+      "purpose": "首次烧录或救砖 / First flash or recovery (0x0)",
+      "offset": "0x0",
+      "board": "wsrs485",
       "lang": "zh"
     }
   }

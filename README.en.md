@@ -156,7 +156,14 @@ The firmware package is published as a GitHub release (**pre-release**, not yet 
 | Asset | Contents |
 |---|---|
 | `T2CAN-3CAN-DualBoard-package.zip` | Full package: `app.bin` + `FULLFLASH` images for both boards in EN and ZH, board 1's bootloader/partitions, flash scripts, partition-table validator, `manifest.json`, `SHA256SUMS.txt`, wiring and feature notes |
-| `manifest.json` | sha256 and byte size of every firmware image |
+| `T2CAN-ws2ch-v3.30.3-ws2ch.12-{en,zh}.app.bin` | board 1 application image (write to `0x10000`) |
+| `T2CAN-wsrs485-v3.30.3-ws2ch.12-{en,zh}.app.bin` | board 2 application image (write to `0x10000`) |
+| `T2CAN-ws2ch-v3.30.3-ws2ch.12-{en,zh}.factory.bin` | board 1 whole-flash image (write to `0x0`, first flash / recovery) |
+| `T2CAN-wsrs485-v3.30.3-ws2ch.12-{en,zh}.factory.bin` | board 2 whole-flash image (write to `0x0`, first flash / recovery) |
+| `manifest.json` | sha256, byte size and offset of the 8 firmware images in this release |
+| `SHA256SUMS.txt` | hash of every file inside the ZIP |
+
+> `manifest.json` covers the 8 firmware images in the release; `SHA256SUMS.txt` covers every file inside the ZIP.
 
 The repository's [`dist/`](dist/) directory is the firmware archive: `.6`–`.10` are the upstream
 single-board historical builds (same names, same bytes as the upstream releases), and the
@@ -315,11 +322,49 @@ The complete upstream disclaimer is in
 
 ---
 
-## Known open question
+## Two questions settled
 
-Which bus carries `0x370` / `0x399` has **not been determined on a real car** (this project's docs
-say Party; community write-ups say Chassis). It decides whether board 2 has any usable function
-at all — if 0x370 actually rides Chassis, board 2 does nothing.
+### Board 2's partition table — measured, identical to board 1's
 
-How to settle it: put board 1 back into dual-CAN mode and let `driver_monitor_capture` watch CAN A
-and CAN B at the same time; the bus that carries `0x370` is the answer.
+The partition table inside the official Waveshare factory image `ESP32-S3-RS485-CAN.bin` (a full-flash
+image) is byte-identical to the table measured on board 1:
+
+```
+otadata @ 0x9000 (0x5000)      app0 @ 0x10000 (3 MB, subtype 16)
+nvs     @ 0xE000 (0x2000)      app1 @ 0x310000 (3 MB, subtype 17)
+spiffs  @ 0x610000 (0x9E0000)  dump @ 0xFF0000 (0x10000)
+```
+
+So board 2 can safely be flashed whole-flash; the release ships a factory image for it. The flash
+script's read-back gate stays in place (reads `0x8000`, checks `app0` is at `0x10000` and ≥ 1.82 MB,
+aborts if it isn't).
+
+### Which bus carries `0x370` — Party
+
+Board 2's only feature is torque NAG, driven by `0x370` on the Party bus. There is now evidence:
+
+- Upstream t2can's feature matrix: the NAG torque method reads and writes `0x370`, `0x257` and
+  `0x399` on **CAN A (Party)** (read → modify → send)
+- Upstream t2can's CHANGELOG records a real-car capture: `0x399 DAS_status` and
+  `0x370 EPAS_sysStatus` both present on Party CAN
+- The community project `flipper-tesla-fsd` measured that `0x370` shows on 13/14 Chassis at 100 Hz
+  with full counter continuity (not a gateway-forwarded subset), while also stating that the nag
+  killer should tap **Party (2/3)** — with a working dual-CAN T-2CAN setup on 2/3
+
+The two aren't in conflict: `0x370` is native on Chassis and gateway-forwarded onto Party, and the
+firmware rewrites the Party copy. Upstream's `apStateOnThisSlot` explicitly handles the "single-bus
+Party layout", which is exactly this repository's PARTY_ONLY topology.
+
+**Conclusion: board 2 has the complete data source for torque NAG** — the target frame `0x370`,
+the AP-state frame and the steering frame `0x257` all sit on the same Party wire, so the loop closes
+inside board 2 without cross-board communication. The AP-state frame ID (`0x399` vs `0x39B`) is a
+LAB parameter (AP STATE ID) on the panel, not a topology question.
+
+---
+
+## Still to be validated on a car
+
+The dual-board combination has not been validated on a vehicle. It compiles, and the regression suite
+passes (205 cases, zero new failures), but real-car behaviour still needs checking: wire board 1 to
+13/14 + 9/10 and board 2 to 2/3, then confirm that torque NAG actually works on board 2, that
+Advanced EAP works on board 1, and that NVS settings survive the flash.

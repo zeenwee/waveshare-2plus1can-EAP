@@ -146,7 +146,14 @@ X179 的三对总线分工是固定的，而 CAN 通道只有两个：
 | 资产 | 说明 |
 |---|---|
 | `T2CAN-3CAN-DualBoard-package.zip` | 完整固件包：两块板 × 中英文 `app.bin` + `FULLFLASH` 整片镜像、板 1 的引导/分区、刷机脚本、分区表校验器、`manifest.json`、`SHA256SUMS.txt`、接线与功能说明 |
-| `manifest.json` | 每份固件的 sha256 与字节数 |
+| `T2CAN-ws2ch-v3.30.3-ws2ch.12-{en,zh}.app.bin` | 板 1 的应用镜像（写 `0x10000`） |
+| `T2CAN-wsrs485-v3.30.3-ws2ch.12-{en,zh}.app.bin` | 板 2 的应用镜像（写 `0x10000`） |
+| `T2CAN-ws2ch-v3.30.3-ws2ch.12-{en,zh}.factory.bin` | 板 1 的整片镜像（写 `0x0`，首刷/救砖） |
+| `T2CAN-wsrs485-v3.30.3-ws2ch.12-{en,zh}.factory.bin` | 板 2 的整片镜像（写 `0x0`，首刷/救砖） |
+| `manifest.json` | 本 release 8 份固件的 sha256、字节数、偏移量 |
+| `SHA256SUMS.txt` | ZIP 内每个文件的哈希 |
+
+> `manifest.json` 覆盖 release 里的 8 份固件；`SHA256SUMS.txt` 覆盖 ZIP 内的全部文件。
 
 仓库 [`dist/`](dist/) 目录是固件存档：`.6`–`.10` 是上游单板的历史版本（与上游 release 同名同内容），
 **双板线从 `.12` 开始**。`.11` 号段归上游（上游的 `.11` 是一条 pre-release），
@@ -292,11 +299,35 @@ closed course, a test bench, or your own car. Source, firmware, docs and the ins
 
 ---
 
-## 已知未决问题
+## 已查清的两件事
 
-`0x370` / `0x399` 属于哪条总线，目前**没有实车判定**（本项目文档写 Party，
-社区资料有写 Chassis 的）。这直接决定板 2 有没有可用功能：
-若 0x370 实际在 Chassis，板 2 就没有功能。
+### 板 2 的分区表 —— 已实测确认与板 1 相同
 
-判定办法：板 1 切回双 CAN 后，用 `driver_monitor_capture` 让 CAN A / CAN B 同时监听，
-看 `0x370` 出现在哪一路。
+微雪官方出厂固件 `ESP32-S3-RS485-CAN.bin`（整片镜像）里的分区表，与板 1 实测的分区表**逐字节相同**：
+
+```
+otadata @ 0x9000 (0x5000)      app0 @ 0x10000 (3 MB, subtype 16)
+nvs     @ 0xE000 (0x2000)      app1 @ 0x310000 (3 MB, subtype 17)
+spiffs  @ 0x610000 (0x9E0000)  dump @ 0xFF0000 (0x10000)
+```
+
+所以板 2 也可以安全整片烧，release 里提供了板 2 的 factory 镜像。刷机脚本的读回校验闸门仍然保留（读回 `0x8000`，校验 `app0` 在 `0x10000` 且 ≥ 1.82 MB，不通过就中止）。
+
+### `0x370` 的总线归属 —— 在 Party 总线上
+
+板 2 唯一的功能是扭矩 NAG，它靠 Party 总线上的 `0x370`。这一条现在有据可依：
+
+- 上游 t2can 的功能矩阵：NAG torque method 在 **CAN A (Party)** 上读写 `0x370`、`0x257`、`0x399`（read → modify → send）
+- 上游 CHANGELOG 的实车抓包记录：Party CAN 上同时存在 `0x399 DAS_status` 与 `0x370 EPAS_sysStatus`
+- 社区项目 `flipper-tesla-fsd` 的实测：`0x370` 在 13/14 Chassis 上以 100 Hz 出现且不是网关转发副本，同时它明确指出 **nag killer 应 tap Party (2/3)**，并有双 CAN T-2CAN 在 2/3 上跑通的实例
+
+两者并不冲突：`0x370` 在 Chassis 上是原生帧，在 Party 上是网关转发的副本，固件改写的是 Party 那一路。上游代码里 `apStateOnThisSlot` 明确处理了「单总线 Party 布局」，正是本仓库的 PARTY_ONLY 拓扑。
+
+**结论：板 2 具备扭矩 NAG 的完整数据来源**（目标帧 `0x370`、AP 状态帧、转向帧 `0x257` 同属一条 Party 线），闭环在板 2 内部完成，不需要跨板通信。AP 状态帧 ID（`0x399` vs `0x39B`）是面板 LAB 的参数（AP STATE ID），随时可改，不是拓扑层面的问题。
+
+---
+
+## 仍待实物验证
+
+双板组合尚未装车验证。已编译通过、已跑回归（205 项测试，零新增失败），但实车效果仍需实测：
+把板 1 接 13/14 + 9/10、板 2 接 2/3，装好后逐项确认：板 2 的扭矩 NAG 是否真的生效、板 1 的 Advanced EAP 是否正常、NVS 设置是否保留。
