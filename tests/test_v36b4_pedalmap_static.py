@@ -19,7 +19,7 @@ assert 'performance_mode' in ble and 'performance_mode' in html
 assert 'Acceleration Mode Toggle' in ble and 'accel_mode_toggle' in html
 
 # LAB direct selection + dedicated Performance button.
-for token in ('Pedal Response', 'pedalMapSelect', 'pedalMapPerformance'):
+for token in ('加速响应', 'pedalMapSelect', 'pedalMapPerformance'):
     assert token in html, f'missing LAB PedalMap UI {token}'
 for mode in ('STOCK', 'CHILL', 'SPORT', 'PERFORMANCE'):
     assert mode in html

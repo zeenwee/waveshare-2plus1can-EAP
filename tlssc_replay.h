@@ -272,7 +272,7 @@ static void tlsNrObserve331(const twai_message_t &f) {
 // 调用前必须已持有 canTxBarrierMutex。
 static esp_err_t tlsNrTransmitLocked(const twai_message_t *msg) {
   const uint32_t epoch = canTxBarrierState.epoch;
-  if (!twaiReady ||
+  if (!twaiReady || !canTxPhysicalInputsReadyLocked() ||
       !canTxBarrierAllowsMaskedPure(canTxBarrierState, epoch, TLS_NR_TX_MASK))
     return ESP_ERR_INVALID_STATE;
   return twai_transmit(msg, 0);

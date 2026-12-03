@@ -29,8 +29,7 @@ fwd = (ROOT / "t2can_forward.h").read_text(encoding="utf-8")
 logic = (ROOT / "vehicle_logic.h").read_text(encoding="utf-8")
 api = (ROOT / "web_api.h").read_text(encoding="utf-8")
 fsm = (ROOT / "continuous_ap_fsm_pure.h").read_text(encoding="utf-8")
-dash_en = (ROOT / "dashboard_source.html").read_text(encoding="utf-8")
-dash_zh = (ROOT / "zh-CN" / "dashboard_source_zh-CN.html").read_text(encoding="utf-8")
+dash = (ROOT / "dashboard_source.html").read_text(encoding="utf-8")
 
 # ── helpers ────────────────────────────────────────────────────────────────
 
@@ -462,13 +461,13 @@ assert "This board has no CAN A controller" in api
 
 # ── 11. Dashboard exposes the fourth topology only where it makes sense ───
 
-for dash in (dash_en, dash_zh):
-    assert 'id="topologyChoicePartyOnly"' in dash
-    assert 'data-topology="PARTY_ONLY"' in dash
-    assert "PARTY_ONLY:4" in dash
-    assert "applyBoardCapabilities" in dash
-    assert "partyOnlyBoard" in dash
-assert "body.partyOnlyBoard .topologyChoices{grid-template-columns:1fr}" in dash_en
+assert '<html lang="zh-CN">' in dash
+assert 'id="topologyChoicePartyOnly"' in dash
+assert 'data-topology="PARTY_ONLY"' in dash
+assert "PARTY_ONLY:4" in dash
+assert "applyBoardCapabilities" in dash
+assert "partyOnlyBoard" in dash
+assert "body.partyOnlyBoard .topologyChoices{grid-template-columns:1fr}" in dash
 
 assert 'jw.boolean("partyOnlyBoard", (BOARD_CAN_CONTROLLERS & CAN_CTRL_MCP) == 0u);' in api
 assert 'jw.boolean("singleCanToggleAvailable", MCP2515_PRESENT);' in api

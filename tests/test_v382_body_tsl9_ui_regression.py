@@ -18,7 +18,7 @@ assert "nagCfgApplyActiveProfilePolicy(nc, true);" in API
 assert "me.disabled=!(ts&&ss)" in DASH
 assert "$(id).disabled=!window.__t2NagSupported" in DASH
 assert "function nagTsl9RouteInfo()" in DASH
-assert "Body CAN A · 0x39B" in DASH
+assert "车身 CAN A · 0x39B" in DASH
 assert "id=\"tsl9Window\"" in DASH
 
 # Android/mobile LAB regression: unknown gear is compact and columns cannot overlap.

@@ -31,8 +31,7 @@ firmware version.
 
 ## Screen previews
 
-These are the **actual dashboard pages rendered by this firmware** (generated from the production
-dashboard source plus an offline API shim, so they cannot drift from the firmware).
+Both current board builds share the Chinese dashboard in `dashboard_source.html`. The screenshots below show earlier versions. The [offline preview](web/demo/dashboard.html) shows the current interface.
 
 **Board 2 (ESP32-S3-RS485-CAN), first boot** — the dashboard sees that this board has no CAN A,
 so it offers exactly one legal topology, "Party CAN only", and hides Model Y L / Model S/X, which
@@ -57,7 +56,7 @@ through, because board 2 can run neither (no Body CAN, no Chassis CAN):
 
 ![Board 2 feature list](docs/images/preview-dual-settings.png)
 
-> To regenerate: `python tools/build_demo_preview.py <out.html> --lang en|zh --step vehicle|topology|turn`,
+> To regenerate the Chinese preview: `python tools/build_demo_preview.py preview.html`,
 > then screenshot with a headless browser. The preview driver script only exists in the generated
 > HTML and never reaches the firmware.
 
@@ -147,9 +146,9 @@ Full pin table: [docs/WIRING_X179.md](docs/WIRING_X179.md).
 
 ---
 
-## Download
+## Archived firmware download (.12)
 
-The firmware package is published as a GitHub release (**pre-release**, not yet validated on a car):
+The following assets are from the bilingual .12 release (**pre-release**, not yet validated on a car):
 
 <https://github.com/zeenwee/waveshare-2plus1can-EAP/releases/tag/v3.30.3-ws2ch.12>
 
@@ -228,13 +227,7 @@ See [docs/BUILD.md](docs/BUILD.md).
 .\Compile-T2CAN-Variants.ps1 -ProjectPath . -Board ws2ch
 ```
 
-The script builds the English and Chinese dashboards and publishes the artifacts to `Final-Build/`.
-When only one side of the UI changed, `-Language zh-CN` (or `en`) rebuilds just that side;
-the artifact file names stay the same:
-
-```powershell
-.\Compile-T2CAN-Variants.ps1 -ProjectPath . -Board rs485can -Language zh-CN
-```
+Each run builds the selected board with the Chinese dashboard. Artifacts go to `Final-Build/` and retain the `ws2ch.zh-CN` or `wsrs485.zh-CN` filename marker.
 
 ### Tests
 
@@ -262,8 +255,7 @@ pin_config.h                        board selection / CAN controller capability 
 vehicle_profile.h                   topology role table (single source of truth) + board gating
 can_core.h / can_runtime.h          slot-parameterised NAG engine and CAN runtime
 vehicle_logic.h / web_api.h         feature gates and the web API
-dashboard_source.html               English dashboard source
-zh-CN/                              Chinese dashboard source
+dashboard_source.html               sole production dashboard source (Simplified Chinese)
 flashing/                           flashing scripts and partition-table verifier
 docs/                               wiring, build, changelog, dual-board plan and spec
 tests/                              test suite

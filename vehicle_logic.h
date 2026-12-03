@@ -172,6 +172,7 @@ static bool autopilotControlAdmissionOpen() {
 }
 // Caller holds canTxBarrierMutex. Never re-enter the barrier through a send wrapper.
 static esp_err_t autopilotControlTransmitLocked(const twai_message_t *msg, uint16_t waitMs) {
+  if (!canTxPhysicalInputsReadyLocked()) return ESP_ERR_INVALID_STATE;
   if (!activeProfileIsModelS2017()) return twai_transmit(msg, pdMS_TO_TICKS(waitMs));
   if (!msg || msg->identifier != 0x3EEu || msg->data_length_code != 8u || msg->extd || msg->rtr ||
       canTxAdministrativeHold || !mcpReady ||
@@ -390,22 +391,45 @@ static ApDisplayHoldPure apDisplayHold = {};
 // cannot overlap.
 static constexpr uint8_t NAG_RIGHT_SCROLL_PATTERN_FOUR_STEP = 0u;
 static constexpr uint8_t NAG_RIGHT_SCROLL_PATTERN_PAIR = 1u;
+// Down once, then up once a second later. The car sees two separate scroll
+// events instead of one ratcheted pair, and the gesture ends net zero.
+static constexpr uint8_t NAG_RIGHT_SCROLL_PATTERN_DOWN_UP = 2u;
 static constexpr uint8_t NAG_RIGHT_SCROLL_PATTERN_DEFAULT =
-    NAG_RIGHT_SCROLL_PATTERN_PAIR;
+    NAG_RIGHT_SCROLL_PATTERN_DOWN_UP;
+// Which knob the DND scroll gesture drives: the left knob is the media
+// volume, the right knob is the set speed.
+static constexpr uint8_t NAG_RIGHT_SCROLL_TARGET_VOLUME = 0u;
+static constexpr uint8_t NAG_RIGHT_SCROLL_TARGET_SPEED = 1u;
+static constexpr uint8_t NAG_RIGHT_SCROLL_TARGET_DEFAULT =
+    NAG_RIGHT_SCROLL_TARGET_SPEED;
 static portMUX_TYPE nagRightScrollMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool nagTorqueRightScrollEnabled = false;
 static volatile uint16_t nagTorqueRightScrollIntervalSeconds =
     AP_RIGHT_SCROLL_DEFAULT_INTERVAL_S_PURE;
 static volatile uint8_t nagTorqueRightScrollPattern =
     NAG_RIGHT_SCROLL_PATTERN_DEFAULT;
+static volatile uint8_t nagTorqueRightScrollTarget =
+    NAG_RIGHT_SCROLL_TARGET_DEFAULT;
 static volatile bool nagTsl9RightPeriodicEnabled = false;
 static volatile uint16_t nagTsl9RightPeriodicIntervalSeconds =
     AP_RIGHT_SCROLL_DEFAULT_INTERVAL_S_PURE;
 
 static inline uint8_t nagRightScrollPatternSanitize(uint8_t pattern) {
-  return pattern == NAG_RIGHT_SCROLL_PATTERN_FOUR_STEP
-      ? NAG_RIGHT_SCROLL_PATTERN_FOUR_STEP
-      : NAG_RIGHT_SCROLL_PATTERN_PAIR;
+  if (pattern == NAG_RIGHT_SCROLL_PATTERN_FOUR_STEP)
+    return NAG_RIGHT_SCROLL_PATTERN_FOUR_STEP;
+  if (pattern == NAG_RIGHT_SCROLL_PATTERN_DOWN_UP)
+    return NAG_RIGHT_SCROLL_PATTERN_DOWN_UP;
+  return NAG_RIGHT_SCROLL_PATTERN_PAIR;
+}
+
+static inline uint8_t nagRightScrollTargetSanitize(uint8_t target) {
+  return target == NAG_RIGHT_SCROLL_TARGET_VOLUME
+      ? NAG_RIGHT_SCROLL_TARGET_VOLUME
+      : NAG_RIGHT_SCROLL_TARGET_SPEED;
+}
+
+static bool nagTorqueScrollTargetSupported(uint8_t target) {
+  return target != NAG_RIGHT_SCROLL_TARGET_VOLUME || !activeProfileIsModelS2017();
 }
 
 // AP/NOA is a latched state, not a periodic command. Keep the last valid Party
@@ -2633,26 +2657,36 @@ static Tsl9InputInputsPure tsl9InputInputsSnapshot(uint32_t now,
   uint16_t torqueInterval;
   uint16_t tsl9Interval;
   uint8_t torquePattern;
+  uint8_t torqueTarget;
   portENTER_CRITICAL(&nagRightScrollMux);
   torqueRightEnabled = nagTorqueRightScrollEnabled;
   torqueInterval = nagTorqueRightScrollIntervalSeconds;
   torquePattern = nagRightScrollPatternSanitize(nagTorqueRightScrollPattern);
+  torqueTarget = nagRightScrollTargetSanitize(nagTorqueRightScrollTarget);
   tsl9RightPeriodicEnabled = nagTsl9RightPeriodicEnabled;
   tsl9Interval = nagTsl9RightPeriodicIntervalSeconds;
   portEXIT_CRITICAL(&nagRightScrollMux);
 
+  in.nowMs = now;
+  // Keep the stored selection visible. A legacy volume selection on S/X must
+  // leave both the scheduler and its pending output disabled.
+  if (method == NAG_METHOD_TORQUE_PURE && !nagTorqueScrollTargetSupported(torqueTarget))
+    return in;
   const bool torqueSelected = nagEnabled &&
       method == NAG_METHOD_TORQUE_PURE && torqueRightEnabled;
   const bool tsl9Selected = nagEnabled && method == NAG_METHOD_TSL9_PURE;
   const bool routeMatches = activeProfileTsl9InputSupported() &&
       activeProfileTsl9InputOnBodyCanA() == onBodyCanA;
-  in.nowMs = now;
   in.enabled = routeMatches && (torqueSelected || tsl9Selected) && apActive;
   in.warningActive = in.enabled && (torqueSelected
       ? visualWarningActive : scrollWarningActive);
   in.txAllowed = !canTxAdministrativeHold &&
       (onBodyCanA ? mcpReady : twaiReady);
-  in.mode = torqueSelected ? TSL9_INPUT_MODE_RIGHT_SPEED_PURE : tsl9Mode;
+  // The DND scroll gesture can drive either knob: the left knob is the media
+  // volume, the right knob is the set speed.
+  const uint8_t torqueMode = torqueTarget == NAG_RIGHT_SCROLL_TARGET_VOLUME
+      ? TSL9_INPUT_MODE_LEFT_VOLUME_PURE : TSL9_INPUT_MODE_RIGHT_SPEED_PURE;
+  in.mode = torqueSelected ? torqueMode : tsl9Mode;
   in.randomValue = 0u;
   in.periodicIntervalSeconds = torqueSelected
       ? torqueInterval
@@ -2662,7 +2696,9 @@ static Tsl9InputInputsPure tsl9InputInputsSnapshot(uint32_t now,
   in.sequencePattern = torqueSelected
       ? (torquePattern == NAG_RIGHT_SCROLL_PATTERN_PAIR
              ? TSL9_INPUT_PATTERN_PAIR_PURE
-             : TSL9_INPUT_PATTERN_FOUR_STEP_PURE)
+             : (torquePattern == NAG_RIGHT_SCROLL_PATTERN_DOWN_UP
+                    ? TSL9_INPUT_PATTERN_DOWN_UP_PURE
+                    : TSL9_INPUT_PATTERN_FOUR_STEP_PURE))
       : TSL9_INPUT_PATTERN_FOUR_STEP_PURE;
   if (activeProfileIsModelS2017() && tsl9Selected) {
     in.sequencePattern = TSL9_INPUT_PATTERN_PAIR_PURE;
@@ -4795,7 +4831,7 @@ static void visionControlObserveBody(const struct can_frame &src, uint32_t txEpo
   const McpTxResultReason ready = canTxAdministrativeHold ? MCP_TX_EPOCH_MISMATCH :
       !mcpReady ? MCP_TX_MCP_NOT_READY : canTxBarrierState.epoch != txEpoch ? MCP_TX_EPOCH_MISMATCH :
       !canTxBarrierAllowsMaskedPure(canTxBarrierState, txEpoch, CAN_TX_FRESH_PARTY) ? MCP_TX_FRESH_MASK : MCP_TX_OK;
-  if (generationValid && ready == MCP_TX_OK &&
+  if (generationValid && ready == MCP_TX_OK && canTxPhysicalInputsReadyLocked() &&
       (uint32_t)((uint32_t)millis() - receivedMs) <= VISION_CONTROL_FRESH_MS_PURE &&
       visionControlBusSupported(VISION_CONTROL_BODY_PURE)) {
     const bool visionChanged = visionControlApplyFinal(out.data, VISION_CONTROL_BODY_PURE);
@@ -4876,6 +4912,8 @@ struct FeatureCfgSnapshot {
   bool tsl9Periodic;
   uint16_t tsl9Interval;
 };
+// Defined further down; the loader needs it to publish a migrated waveform.
+static bool featureCfgPersistCandidate(const FeatureCfgSnapshot &v);
 static FeatureCfgSnapshot featureCfgRuntimeSnapshot() {
   FeatureCfgSnapshot out = {labMenuEnabled, bannedCar, doorOpenCancelEnabled,
       tlsscRestoreEnabled, apDriveProfileEnabled, apDriveProfileRegenRaw,
@@ -5249,14 +5287,49 @@ static bool canAAbsentApply(bool absent) {
 #endif
   if (!canTxBarrierMutex ||
       xSemaphoreTake(canTxBarrierMutex, portMAX_DELAY) != pdTRUE) return false;
-  const bool saved = featureBoolPersist("canAAbsent", absent);
+  bool saved = false;
+#if MCP2515_PRESENT
+  Preferences prefs;
+  if (prefs.begin("features", false)) {
+    // An explicit choice supersedes the one-time old single-CAN default.
+    const bool migrated = prefs.getBool("canADefMig", false) ||
+                          prefs.putBool("canADefMig", true) > 0u;
+    saved = migrated && prefs.putBool("canAAbsent", absent) > 0u;
+    prefs.end();
+  }
+#else
+  saved = featureBoolPersist("canAAbsent", absent);
+#endif
   if (saved) {
-    canAAbsent = absent;
+    canAConfiguredAbsent = absent;
     T2CAN_SERIAL_PRINTF("[CAN A] single-CAN mode persisted: absent=%d (reboot required)\n",
                         absent ? 1 : 0);
   }
   xSemaphoreGive(canTxBarrierMutex);
   return saved;
+}
+
+// Which knob the DND scroll gesture drives (volume / speed). Kept as its own
+// key instead of a slot in the versioned blob: the blob size must not change,
+// otherwise every stored setting on an existing unit would be rejected.
+static bool nagRightScrollTargetPersist(uint8_t target) {
+  const uint8_t value = nagRightScrollTargetSanitize(target);
+  Preferences p;
+  if (!p.begin("features", false)) return false;
+  const bool ok = p.putUChar("rsTarget", value) > 0u;
+  p.end();
+  return ok;
+}
+
+// The owner picked a waveform in the panel. Stored beside the other feature
+// switches so the DOWN-UP default stops forcing itself on a unit that made
+// its own choice.
+static bool nagRightScrollOwnerChoicePersist() {
+  Preferences p;
+  if (!p.begin("features", false)) return false;
+  const bool ok = p.putBool("rsOwn", true) > 0u;
+  p.end();
+  return ok;
 }
 
 static bool driverMonitoringControlApply(bool enabled) {
@@ -5317,20 +5390,42 @@ static void featureCfgLoad() {
         "rsInterval", AP_RIGHT_SCROLL_DEFAULT_INTERVAL_S_PURE);
     const uint8_t persistedRightScrollPattern = found ? bytes[10] : prefs.getUChar(
         "rsPattern", NAG_RIGHT_SCROLL_PATTERN_DEFAULT);
+    // Which knob the DND scroll gesture drives. Stored beside the other
+    // feature switches instead of inside the versioned blob so the blob size
+    // (and therefore every existing unit's stored settings) stays untouched.
+    const uint8_t persistedRightScrollTarget = prefs.getUChar(
+        "rsTarget", NAG_RIGHT_SCROLL_TARGET_DEFAULT);
     const bool persistedTsl9Periodic = found ? bytes[11] != 0u : prefs.getBool("tsl9RsEn", false);
     const uint16_t persistedTsl9Interval = found ? featureNvsU16(bytes + 12u) : prefs.getUShort(
         "tsl9RsInt", AP_RIGHT_SCROLL_DEFAULT_INTERVAL_S_PURE);
-    // 单 CAN 模式：CAN A 物理缺席。键缺失时默认开启 —— 本固件包就是单 CAN 专用包。
-    // 改接线到 Party 之后，在面板上关掉这个开关即可恢复 CAN A。
-    // 没有 MCP2515 的板型（ESP32-S3-RS485-CAN）永远缺席，不能被开关关掉。
-    const bool persistedCanAAbsent = prefs.getBool("canAAbsent", true);
+    // 单 CAN 模式：CAN A 物理缺席。
+    // 带 MCP2515 的板子（双 CAN 板）默认「CAN A 在场」：CAN_2 接上就有两路
+    // 总线。没有 MCP2515 的板型（ESP32-S3-RS485-CAN）永远缺席，不能被开关关掉。
+    const bool persistedCanAAbsent = prefs.getBool("canAAbsent", !MCP2515_PRESENT);
+    // 2026-12: 接线恢复后固件整体回到「默认双 CAN」。历史上为了避开 CAN A
+    // 缺席而存下的标记在这里一次性翻掉；翻完之后面板上的开关就是唯一事实来源。
+    const bool canADefaultMigrated = prefs.getBool("canADefMig", false);
     featureCfgReadOk = prefs.ok();
     prefs.end();
     if (!featureCfgReadOk) return;
-    // 单 CAN 模式：CAN A 物理缺席。键缺失时默认开启 —— 本固件包就是单 CAN 专用包。
-    // 改接线到 Party 之后，在面板上关掉这个开关即可恢复 CAN A。
+    // 单 CAN 模式：CAN A 物理缺席。
+    // 带 MCP2515 的板子（双 CAN 板）默认「CAN A 在场」。
     // 没有 MCP2515 的板型（ESP32-S3-RS485-CAN）永远缺席，不能被开关关掉。
     canAAbsent = MCP2515_PRESENT ? persistedCanAAbsent : true;
+    if (MCP2515_PRESENT && !canADefaultMigrated && canAAbsent) {
+      // 默认回到双 CAN：翻掉旧的缺席标记，并记住这次迁移只做一次。
+      // 写入失败不算致命：标记没落盘，下一次上电还会再试。
+      if (featureBoolPersist("canAAbsent", false)) {
+        Preferences marker;
+        if (marker.begin("features", false)) {
+          marker.putBool("canADefMig", true);
+          marker.end();
+        }
+        canAAbsent = false;
+        T2CAN_SERIAL_PRINTLN(
+            "[CAN A] default restored: dual CAN (CAN A present, CAN_2 wired)");
+      }
+    }
     bannedCar = storedBanned;
     portENTER_CRITICAL(&fsdLabMux);
     fsdLabSignals[0].enabled = storedFsdVisual <= 3u && (storedFsdVisual & 1u);
@@ -5349,6 +5444,8 @@ static void featureCfgLoad() {
         apRightScrollIntervalSanitizePure(persistedRightScrollInterval);
     nagTorqueRightScrollPattern =
         nagRightScrollPatternSanitize(persistedRightScrollPattern);
+    nagTorqueRightScrollTarget =
+        nagRightScrollTargetSanitize(persistedRightScrollTarget);
     nagTsl9RightPeriodicEnabled = persistedTsl9Periodic;
     nagTsl9RightPeriodicIntervalSeconds =
         apRightScrollIntervalSanitizePure(persistedTsl9Interval);
@@ -5427,6 +5524,46 @@ static bool featureCfgPersistCandidate(const FeatureCfgSnapshot &v) {
 
 static bool featureCfgSave() {
   return featureCfgPersistCandidate(featureCfgRuntimeSnapshot());
+}
+
+// The DOWN-UP waveform replaced the old pair waveform.
+//
+// The nag snapshot ("nag"/"snapshot") keeps its own copy of the waveform and
+// nagCfgLoad() restores that copy after the features blob has been read. A
+// migration that only writes the features blob is therefore undone by the
+// next load, and the unit silently keeps the old waveform.
+//
+// This runs after both loaders and publishes into the store that the runtime
+// actually uses. The decision is taken from the stored value instead of a
+// one-shot marker, so a failed publish is retried on the next boot instead
+// of leaving the unit on the old waveform forever. Once the owner picks a
+// waveform in the panel, "rsOwn" records that choice and the stored value is
+// left alone.
+static void nagRightScrollWaveformMigration() {
+  Preferences p;
+  if (!p.begin("features", true)) return;
+  const bool ownerChose = p.getBool("rsOwn", false);
+  p.end();
+  if (ownerChose) return;
+
+  portENTER_CRITICAL(&nagRightScrollMux);
+  const uint8_t stored = nagTorqueRightScrollPattern;
+  nagTorqueRightScrollPattern = NAG_RIGHT_SCROLL_PATTERN_DOWN_UP;
+  portEXIT_CRITICAL(&nagRightScrollMux);
+  if (stored == NAG_RIGHT_SCROLL_PATTERN_DOWN_UP) return;
+
+  // Publish into the nag snapshot: it is the store the panel and the runtime
+  // read from, and it would otherwise restore the legacy value on the next
+  // boot. A failed write is not fatal - the next boot simply tries again.
+  NagScrollStoredSnapshot scroll = nagScrollRuntimeSnapshot();
+  scroll.torquePattern = NAG_RIGHT_SCROLL_PATTERN_DOWN_UP;
+  if (!nagCfgSaveCandidateWithScroll(nagCfg, scroll)) {
+    T2CAN_SERIAL_PRINTLN("NAG scroll: waveform upgrade not stored, retrying");
+    return;
+  }
+  featureCfgPersistCandidate(featureCfgRuntimeSnapshot());
+  T2CAN_SERIAL_PRINTLN(
+      "NAG scroll: waveform upgraded to DOWN-UP (down, 1 s, up)");
 }
 
 static void summonCfgLoad() {

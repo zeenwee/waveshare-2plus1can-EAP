@@ -159,6 +159,38 @@ static volatile uint8_t mcpLastErrorFlags = 0;
 static volatile uint32_t mcpLastErrorFlagsMs = 0;
 static volatile uint32_t canAMcpBusOffCount = 0;
 static volatile uint8_t canTxFreshMaskFast = 0;
+static constexpr uint32_t RECOVERY_BUS_FRESH_MS = 3000;
+// Immutable after setup. A web setting pending reboot cannot relax this gate.
+static bool ws2chDualRxRequired = false;
+// These physical RX observations and their invalidation share canTxBarrierMutex
+// with driver enqueue. Synthetic freshness for intentional single-bus operation
+// never enters this state. Use a monotonic 64-bit clock so a long outage cannot
+// become "fresh" again when millis() wraps.
+static int64_t canTxLastValidAUs = 0;
+static int64_t canTxLastValidBUs = 0;
+
+static void canTxObservePhysicalRx(uint8_t bus, uint32_t rxEpoch, int64_t receivedUs) {
+  if (!ws2chDualRxRequired || !canTxBarrierMutex ||
+      xSemaphoreTake(canTxBarrierMutex, 0) != pdTRUE) return;
+  if (rxEpoch == canTxBarrierState.epoch) {
+    if (bus == CAN_TX_FRESH_PARTY) canTxLastValidAUs = receivedUs;
+    if (bus == CAN_TX_FRESH_VH) canTxLastValidBUs = receivedUs;
+  }
+  xSemaphoreGive(canTxBarrierMutex);
+}
+
+// Caller owns the enqueue barrier. This can only further restrict existing TX.
+static bool canTxPhysicalInputsReadyLocked() {
+  // An application caller outside the RX tasks may still own work while the
+  // supervisor parks those tasks. Stop accepting new sends from that caller too.
+  if ((canTaskStopToken() & 1U) || canMaintenanceActive()) return false;
+  if (!ws2chDualRxRequired) return true;
+  if (canAStartupInitFailed || !mcpReady || !twaiReady) return false;
+  const int64_t nowUs = esp_timer_get_time();
+  const int64_t limitUs = (int64_t)RECOVERY_BUS_FRESH_MS * 1000;
+  return canTxLastValidAUs > 0 && nowUs - canTxLastValidAUs <= limitUs &&
+         canTxLastValidBUs > 0 && nowUs - canTxLastValidBUs <= limitUs;
+}
 
 static void mcpRxOverflowObserve(uint32_t now, uint8_t flags) {
   __atomic_fetch_add(&canUsbMcpOverflowTotal, 1U, __ATOMIC_RELAXED);
@@ -370,6 +402,9 @@ static void setCanTxAdministrativeHold(bool hold) {
   if (xSemaphoreTake(canTxBarrierMutex, portMAX_DELAY) == pdTRUE) {
     canTxAdministrativeRequested = hold;
     canTxAdministrativeHold = hold || canMaintenanceActive() || canUsbTxHeld();
+    // A CAN stop timeout must latch the hold even if this lock has a stuck
+    // owner. Recheck after publishing, before admitting the next sender.
+    if (!canTxAdministrativeHold && canMaintenanceActive()) canTxAdministrativeHold = true;
     xSemaphoreGive(canTxBarrierMutex);
   }
 }
@@ -388,6 +423,7 @@ static esp_err_t canTxTwaiTransmitWithMaskTagged(
   }
   esp_err_t err = ESP_ERR_INVALID_STATE;
   if (!canTxAdministrativeHold && twaiReady &&
+      canTxPhysicalInputsReadyLocked() &&
       canTxBarrierAllowsMaskedPure(canTxBarrierState, expectedEpoch, requiredFreshMask))
     err = twai_transmit(msg, 0);
   xSemaphoreGive(canTxBarrierMutex);
@@ -433,6 +469,7 @@ static esp_err_t canTxTwaiTransmitWithMaskTaggedGuarded(
   }
   esp_err_t err = ESP_ERR_INVALID_STATE;
   if (!canTxAdministrativeHold && twaiReady &&
+      canTxPhysicalInputsReadyLocked() &&
       canTxCancellationGenerationSnapshot(generation) == expectedGeneration &&
       canTxBarrierAllowsMaskedPure(
           canTxBarrierState, expectedEpoch, requiredFreshMask))
@@ -470,6 +507,7 @@ static esp_err_t canTxTwaiTransmitValidated(
   }
   esp_err_t err = ESP_ERR_INVALID_STATE;
   if (!canTxAdministrativeHold && twaiReady &&
+      canTxPhysicalInputsReadyLocked() &&
       canTxBarrierAllowsMaskedPure(canTxBarrierState, expectedEpoch, requiredFreshMask) &&
       validate(msg, context))
     err = twai_transmit(msg, 0);
@@ -491,6 +529,7 @@ static bool canTxMcpSendValidated(struct can_frame *msg, uint32_t expectedEpoch,
   McpTxResultReason reason = MCP_TX_EPOCH_MISMATCH;
   bool admitted = false;
   if (!canTxAdministrativeHold && mcpReady &&
+      canTxPhysicalInputsReadyLocked() &&
       canTxBarrierAllowsMaskedPure(canTxBarrierState, expectedEpoch, CAN_TX_FRESH_BOTH) &&
       validate(msg, context)) {
     admitted = true;
@@ -524,6 +563,7 @@ static bool canTxMcpSendTagged(const struct can_frame *msg,
   McpTxResultReason reason = canTxAdministrativeHold ? MCP_TX_EPOCH_MISMATCH : mcpTxResultReasonPure(
       true, true, mcpReady, canTxBarrierState.epoch, canTxBarrierState.freshMask,
       expectedEpoch, true);
+  if (reason == MCP_TX_OK && !canTxPhysicalInputsReadyLocked()) reason = MCP_TX_FRESH_MASK;
   const bool allowed = reason == MCP_TX_OK;
   MCP2515::ERROR traceResult = MCP2515::ERROR_FAIL;
 
@@ -572,6 +612,7 @@ static bool canTxMcpSendTaggedGuarded(
     reason = canTxAdministrativeHold ? MCP_TX_EPOCH_MISMATCH : mcpTxResultReasonPure(
         true, true, mcpReady && twaiReady, canTxBarrierState.epoch,
         canTxBarrierState.freshMask, expectedEpoch, true);
+    if (reason == MCP_TX_OK && !canTxPhysicalInputsReadyLocked()) reason = MCP_TX_FRESH_MASK;
   }
   const bool allowed = generationValid && reason == MCP_TX_OK;
   MCP2515::ERROR traceResult = MCP2515::ERROR_FAIL;
@@ -616,7 +657,8 @@ enum CanRecoveryDiagnosticReason : uint8_t {
   CAN_REC_COLD_ACQUIRE_TIMEOUT = 7,
   CAN_REC_TASK_HEARTBEAT_TIMEOUT = 8,
   CAN_REC_MANUAL = 9,
-  CAN_REC_MCP_REINIT_FAIL = 10
+  CAN_REC_MCP_REINIT_FAIL = 10,
+  CAN_REC_TASK_QUIESCE_TIMEOUT = 11
 };
 
 static inline const char *canRecoveryDiagnosticReasonName(uint8_t reason) {
@@ -631,6 +673,7 @@ static inline const char *canRecoveryDiagnosticReasonName(uint8_t reason) {
     case CAN_REC_TASK_HEARTBEAT_TIMEOUT: return "TASK_HEARTBEAT_TIMEOUT";
     case CAN_REC_MANUAL: return "MANUAL";
     case CAN_REC_MCP_REINIT_FAIL: return "MCP_REINIT_FAIL";
+    case CAN_REC_TASK_QUIESCE_TIMEOUT: return "TASK_QUIESCE_TIMEOUT";
     default: return "NONE";
   }
 }
@@ -675,13 +718,44 @@ struct CanTwaiBusOffAlertEvidence {
 static portMUX_TYPE canRecoveryMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint8_t canSupervisorCommand = CAN_SUP_NONE;
 static volatile bool canSubsystemBusy = false;
-static volatile bool canTasksStopping = false;
-static volatile bool canTaskMcpQuiesced = false;
-static volatile bool canTaskTwaiQuiesced = false;
+// An odd token is a stop request; even releases the workers. A new request
+// gets a new token even if the previous stop was never released.
+static uint32_t canTaskStopSequence = 0;
+static uint32_t canTaskMcpStopAck = 0;
+static uint32_t canTaskTwaiStopAck = 0;
 static TaskHandle_t canTaskMcpHandle = nullptr;
 static TaskHandle_t canTaskTwaiHandle = nullptr;
 static TaskHandle_t canSupervisorHandle = nullptr;
 static TaskHandle_t webTaskHandle = nullptr;
+
+static uint32_t canTaskStopToken() {
+  return __atomic_load_n(&canTaskStopSequence, __ATOMIC_ACQUIRE);
+}
+
+// Only the supervisor, or maintenance after the supervisor parks, owns requests.
+static uint32_t canRequestTaskStop() {
+  const uint32_t next = (canTaskStopToken() + 2U) | 1U;
+  __atomic_store_n(&canTaskStopSequence, next, __ATOMIC_RELEASE);
+  return next;
+}
+
+static void canReleaseTaskStop() {
+  __atomic_fetch_and(&canTaskStopSequence, ~uint32_t(1), __ATOMIC_RELEASE);
+}
+
+static bool canAllTasksParked(uint32_t token) {
+  return (!canTaskMcpHandle || __atomic_load_n(&canTaskMcpStopAck, __ATOMIC_ACQUIRE) == token) &&
+         (!canTaskTwaiHandle || __atomic_load_n(&canTaskTwaiStopAck, __ATOMIC_ACQUIRE) == token);
+}
+
+static void canWaitForTaskResume(uint32_t &ack) {
+  for (;;) {
+    const uint32_t token = canTaskStopToken();
+    if (!(token & 1U) && !canMaintenanceActive()) return;
+    __atomic_store_n(&ack, token, __ATOMIC_RELEASE);
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
 
 static volatile uint32_t canTaskMcpHeartbeatMs = 0;
 static volatile uint32_t canTaskTwaiHeartbeatMs = 0;
@@ -757,7 +831,6 @@ static uint32_t recoveryLastBothActiveMs = 0;
 static uint8_t recoveryColdRetryCount = 0;
 static bool recoveryColdRetriesExhausted = false;
 
-static constexpr uint32_t RECOVERY_BUS_FRESH_MS = 3000;
 static constexpr uint32_t RECOVERY_SLEEP_QUIET_MS = 5000;
 static constexpr uint32_t RECOVERY_WAKE_ACQUIRE_MS = 5000;
 static constexpr uint32_t RECOVERY_ONE_BUS_STALE_MS = 4000;
@@ -1746,7 +1819,11 @@ static bool nagProcessTsl9Mcp(const struct can_frame& rxf) {
       &out, txEpoch, CAN_TX_TRACE_SOURCE_DEFAULT,
       &isaSuppressionGeneration, config.isaSuppressionGenerationSnapshot,
       err, &txReason);
-  const bool ok = attempted && err == MCP2515::ERROR_OK;
+  if (!attempted) {
+    nagDiagRecordTxBlock(txReason, nowMs);
+    return false;
+  }
+  const bool ok = err == MCP2515::ERROR_OK;
   if (ok) {
     mcpTxOk++;
     mcpTxFailConsecutive = 0;

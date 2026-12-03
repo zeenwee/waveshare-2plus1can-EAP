@@ -124,6 +124,9 @@ def main() -> None:
     header_path = args.header.resolve()
 
     source = source_path.read_text(encoding="utf-8")
+    html_tag = re.search(r"<html\b[^>]*>", source, re.I)
+    if not html_tag or not re.search(r"""\slang\s*=\s*(["'])zh-CN\1""", html_tag[0], re.I):
+        raise SystemExit(f"{source_path}: firmware dashboard requires <html lang=\"zh-CN\">")
     embedded = minify_dashboard(source)
     embedded_bytes = embedded.encode("utf-8")
     # Zopfli produces a fully standard deterministic gzip stream but usually

@@ -16,6 +16,13 @@
   // not fake one. The offline preview always starts with AP off.
   let ap='OFF';
 let demoNapt=true;
+const demoWifiBootMs=Date.now();
+let demoWifiMinutes=10;
+function demoWifiWindow(){
+  const remaining=Math.max(0,Math.ceil((demoWifiMinutes*60000-(Date.now()-demoWifiBootMs))/1000));
+  return {bootWindowMinutes:demoWifiMinutes,bootWindowUnlimited:demoWifiMinutes===0,
+    bootWindowRemainingSec:remaining,wifiRadioClosed:demoWifiMinutes>0&&remaining===0,wifiRadioClosing:false};
+}
   let dasState={OFF:0,AUTOSTEER:3,NOA:5}[ap],apActive=ap!=='OFF',noaActive=ap==='NOA';
   const topologyName={1:'Party + VH',2:'Body + Chassis',3:'Party + Chassis',4:'PARTY ONLY'}[topology];
   const canA=topology===4?'ABSENT':topology===2?'BODY':'PARTY',canB=topology===1?'VH':topology===4?'PARTY':'CHASSIS';
@@ -120,7 +127,12 @@ let demoNapt=true;
 
     if(routePath==='/api/profile/status')return send(profile);
     if(routePath==='/api/features/status')return send(features);
-    if(routePath==='/api/wifi/status')return send({ok:true,ssid:'T2CAN-DEMO',ip:'192.168.4.1',passwordIsDefault:false,mode:'AP',apIp:'192.168.4.1',apActive:true,apClients:1,apChannel:6,staJoinInFlight:false,staWaitForApIdle:true,napt:demoNapt,relay:demoNapt,relayDnsOk:true,probing:false,naptTries:1,naptError:'',sta:{enabled:true,configured:true,ssid:'CAR-HOTSPOT',connected:true,ip:'10.0.0.87',rssi:-56,hostname:'t2can',url:'http://t2can.local/'}});
+    if(routePath==='/api/wifi/boot-window'){
+      const raw=params.get('minutes');
+      if(init.method!=='POST'||!/^\d+$/.test(raw)||Number(raw)>240)return new Response('{}',{status:400});
+      demoWifiMinutes=Number(raw);return send({ok:true,...demoWifiWindow()});
+    }
+    if(routePath==='/api/wifi/status')return send({ok:true,...demoWifiWindow(),ssid:'T2CAN-DEMO',ip:'192.168.4.1',passwordIsDefault:false,mode:'AP',apIp:'192.168.4.1',apActive:true,apClients:1,apChannel:6,staJoinInFlight:false,staWaitForApIdle:true,napt:demoNapt,relay:demoNapt,relayDnsOk:true,probing:false,naptTries:1,naptError:'',sta:{enabled:true,configured:true,ssid:'CAR-HOTSPOT',connected:true,ip:'10.0.0.87',rssi:-56,hostname:'t2can',url:'http://t2can.local/'}});
     if(routePath==='/api/wifi/sta/napt'){demoNapt=u.searchParams.get('on')!=='0'&&u.searchParams.get('on')!=='false';return send({ok:true,napt:demoNapt});}
     if(routePath==='/api/country/stats')return send(country);
     if(routePath==='/api/country/update'){country.countryMode=Number(u.searchParams.get('mode'));return send(country);}

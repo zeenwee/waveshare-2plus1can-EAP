@@ -28,6 +28,7 @@ bool otaInProgress=false,otaSuccess=false,otaError=false,safe=true,stopped=false
 uint32_t otaBytes=0,otaTotal=0;char otaErrMsg[64]={};const char*otaStage="idle";uint8_t otaUpdateError=0;uint32_t otaAttempt=0;bool otaUploadEnded=false;
 int beginCalls=0,writes=0,reboots=0;bool failBegin=false,failWrite=false,failEnd=false,beginWithoutError=false;
 bool prepareCanForMaintenance(){stopped=safe;return safe;}
+bool wifiBootWindowService(){return true;}
 void delay(int){}
 struct Updater {int error=0;bool begin(int){++beginCalls;assert(stopped);error=failBegin&&!beginWithoutError?4:0;return !failBegin;}const char*errorString(){return error==4?"Not Enough Space":error==1?"Flash Write Failed":error==8?"Bad Magic Byte":"Aborted";}uint8_t getError(){return error;}unsigned write(unsigned char*,unsigned n){++writes;assert(stopped);error=failWrite?1:0;return failWrite?0:n;}bool end(bool=false){error=failEnd?8:0;return !failEnd;}void abort(){error=12;} } Update;
 void restartT2CanSafely(){assert(stopped);++reboots;}

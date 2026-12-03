@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inject the iOS-grouped presentation layer into the two dashboard sources.
+"""Inject the iOS-grouped presentation layer into the Chinese dashboard source.
 
 Only three things are added: one <style> block at the end of <head>, one filter
 strip above the "Features" card, and one small script that tags rows with a
@@ -165,8 +165,7 @@ def inject(path: pathlib.Path, lang: str) -> None:
 
 
 def main() -> None:
-    inject(ROOT / "dashboard_source.html", "en")
-    inject(ROOT / "zh-CN" / "dashboard_source_zh-CN.html", "zh")
+    inject(ROOT / "dashboard_source.html", "zh")
 
 
 if __name__ == "__main__":

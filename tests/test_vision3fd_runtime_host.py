@@ -34,6 +34,7 @@ uint32_t fakeNow=100,lastDASStatusMillis=100,r79LabLastStockMs=100;
 uint32_t millis(){return fakeNow;}
 bool dasAutopilotStateValid=true;uint8_t dasAutopilotState4=3;
 bool labMenuEnabled=true,twaiReady=true,mcpReady=true,canTxAdministrativeHold=false;
+bool canTxPhysicalInputsReadyLocked(){return true;}
 uint8_t activeVehicleProfile=3,activeVehicleTopology=2;
 bool r79LabStockValid=true;
 uint8_t readMuxID(const uint8_t*d){return d[0]&7;}

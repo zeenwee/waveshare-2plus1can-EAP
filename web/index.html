@@ -42,7 +42,7 @@
 <main>
   <h1>Waveshare ESP32-S3-CAN-2CH 网页刷写</h1>
   <p class="sub">适用于 Waveshare ESP32-S3-CAN-2CH 与 -2CH-U（同一块板，后者带外置天线）。
-     固件版本 <code>3.30.3-ws2ch.10</code><span class="tag">16 MB</span></p>
+     本页中文镜像版本 <code id="installer-version">见刷写确认框</code><span class="tag">16 MB</span></p>
 
   <div class="card">
     <h2>先看界面和功能</h2>
@@ -60,18 +60,13 @@
   </div>
 
   <div class="card">
-    <h2>选择界面语言并刷入</h2>
-    <p class="note">首次刷写、换板、救砖都用这里；已经能上网的正常升级请走控制面板里的 OTA。
+    <h2>刷入中文固件</h2>
+    <p class="note">此处提供上方标明版本的整片镜像，在线演示则来自当前面板源码。
        进程条走完会提示断电重启，重启后连模块自己的 <code>T2CAN-XXXX</code> 热点（通用密码见下文），
        手机会自动弹出控制面板。</p>
     <div class="row" style="margin-top:14px">
       <esp-web-install-button manifest="manifest-zh.json">
         <button slot="activate">刷入中文版</button>
-        <span slot="unsupported" class="danger">此浏览器不支持 Web Serial，请换 Chrome / Edge。</span>
-        <span slot="not-allowed" class="danger">请用 https 或 localhost 打开本页。</span>
-      </esp-web-install-button>
-      <esp-web-install-button manifest="manifest-en.json">
-        <button slot="activate">刷入英文版</button>
         <span slot="unsupported" class="danger">此浏览器不支持 Web Serial，请换 Chrome / Edge。</span>
         <span slot="not-allowed" class="danger">请用 https 或 localhost 打开本页。</span>
       </esp-web-install-button>
@@ -120,8 +115,14 @@
   </div>
 
   <p class="note">研究 / 教育用途。改的是车辆 CAN 报文，风险自负；不要在公共道路上使用。</p>
-  <p class="note">本固件：<a href="https://github.com/HalfBilt/t2can-waveshare-2ch">HalfBilt/t2can-waveshare-2ch</a> · <a href="demo/">功能总览与在线演示</a></p>
+  <p class="note">面板源码：<a href="https://github.com/zeenwee/waveshare-2plus1can-EAP">zeenwee/waveshare-2plus1can-EAP</a> · <a href="demo/">功能总览与在线演示</a></p>
 <p class="note">上游：<a href="https://github.com/06066060606060/t2can-universal-unlock">06066060606060/t2can-universal-unlock</a> · 免重启思路：<a href="https://github.com/baicyber/t2can-no-reboot">baicyber/t2can-no-reboot</a></p>
 </main>
+<script>
+const manifest = document.querySelector('esp-web-install-button').getAttribute('manifest');
+fetch(manifest).then(r => r.ok ? r.json() : null).then(info => {
+  if (info?.version) document.getElementById('installer-version').textContent = info.version;
+}).catch(() => {});
+</script>
 </body>
 </html>

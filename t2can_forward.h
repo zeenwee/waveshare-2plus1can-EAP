@@ -91,6 +91,8 @@ static int8_t bootCaptureHardStart(uint8_t reason);
 static void bootCaptureHardFinish(int8_t idx, bool success);
 static const char* resetReasonName(esp_reset_reason_t r);
 static uint32_t canTxEpochSnapshot();
+static uint32_t canTaskStopToken();
+static bool canMaintenanceActive();
 static void canTxMarkFresh(uint8_t busBit);
 static esp_err_t canTxTwaiTransmitTagged(const twai_message_t *msg,
                                          uint32_t expectedEpoch,
@@ -257,6 +259,7 @@ static void r79LabRetryTick();
 static void injectTLSSC(const twai_message_t &src);
 static void featureCfgLoad();
 static bool featureCfgSave();
+static void nagRightScrollWaveformMigration();
 static bool isaSuppressionControlSnapshot();
 static void isaSuppressionControlSnapshot(bool &enabledOut,
                                           uint32_t &generationOut);
@@ -299,6 +302,7 @@ static void httpS3xyAutoEnable();
 static void httpS3xyAutoDisable();
 static void httpS3xyClear();
 static void httpS3xyLogCsv();
+static bool wifiBootWindowService();
 static void httpOtaUpload();
 static void httpOtaFinish();
 static void httpSystemStats();
@@ -335,7 +339,7 @@ static void requestCanSubsystemRestart(uint8_t reason, uint8_t diagReason);
 static bool recoveryMcpColdInit();
 static bool recoveryTwaiInstallFresh();
 static bool recoveryTwaiFullReinit();
-static void recoveryStopCanTasks();
+static bool recoveryStopCanTasks();
 static bool recoveryStartCanTasks();
 static bool recoveryHardReinitialize(uint8_t reason, uint8_t diagReason);
 static void canSupervisorTask(void* arg);

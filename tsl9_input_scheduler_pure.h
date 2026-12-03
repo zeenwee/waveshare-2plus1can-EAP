@@ -37,6 +37,10 @@ static constexpr uint16_t TSL9_INPUT_SPEED_TEMPLATE_MAX_AGE_MS_PURE = 250u;
 static constexpr uint8_t TSL9_INPUT_MUX1_PURE = 1u;
 static constexpr uint8_t TSL9_INPUT_PATTERN_FOUR_STEP_PURE = 0u;
 static constexpr uint8_t TSL9_INPUT_PATTERN_PAIR_PURE = 1u;
+// Down once, wait a full second, then up once. The car has to see two
+// separate scroll events: one tick down and one tick back up, a second
+// apart. A fast +1/-1 pair is read as a single ratcheted gesture.
+static constexpr uint8_t TSL9_INPUT_PATTERN_DOWN_UP_PURE = 2u;
 
 enum Tsl9InputCommandKindPure : uint8_t {
   TSL9_INPUT_COMMAND_NONE_PURE = 0,
@@ -81,7 +85,8 @@ struct Tsl9InputInputsPure {
   bool completePairOnWarningClear = false;
   // TSL9 four-step waveform: a cleared warning must not cancel the balancing
   // -1/0 half of an already-started +1/0/-1/0 sequence. Leaving the half-open
-  // sequence would ratchet volume/speed upward once per warning edge.
+  // sequence would ratchet volume/speed upward once per warning edge. The
+  // same holds for the DOWN-UP waveform: its up tick must still be sent.
   bool completeFourStepOnWarningClear = false;
 };
 
@@ -115,9 +120,36 @@ static inline uint8_t tsl9InputModeSanitizePure(uint8_t mode) {
 }
 
 static inline uint8_t tsl9InputPatternSanitizePure(uint8_t pattern) {
-  return pattern == TSL9_INPUT_PATTERN_PAIR_PURE
-      ? TSL9_INPUT_PATTERN_PAIR_PURE
-      : TSL9_INPUT_PATTERN_FOUR_STEP_PURE;
+  if (pattern == TSL9_INPUT_PATTERN_PAIR_PURE)
+    return TSL9_INPUT_PATTERN_PAIR_PURE;
+  if (pattern == TSL9_INPUT_PATTERN_DOWN_UP_PURE)
+    return TSL9_INPUT_PATTERN_DOWN_UP_PURE;
+  return TSL9_INPUT_PATTERN_FOUR_STEP_PURE;
+}
+
+// Gap between two ticks of the same sequence. Only the DOWN-UP gesture needs
+// more than the default 100 ms: its two ticks must land one second apart.
+static constexpr uint16_t TSL9_INPUT_DOWN_UP_GAP_MS_PURE = 1000u;
+
+static inline uint16_t tsl9InputStepGapMsPure(uint8_t pattern, uint8_t step) {
+  if (pattern == TSL9_INPUT_PATTERN_DOWN_UP_PURE && step == 0u)
+    return TSL9_INPUT_DOWN_UP_GAP_MS_PURE;
+  return TSL9_INPUT_STEP_MS_PURE;
+}
+
+// Signed tick carried by one step of a sequence. The four-step and pair
+// tables are the historical V8.2 waveforms; the down-up table is the
+// "down once, one second, up once" gesture.
+static constexpr int8_t fourStepTicks[4] = {1, 0, -1, 0};
+static constexpr int8_t pairTicks[2] = {1, -1};
+static constexpr int8_t downUpTicks[2] = {-1, 1};
+
+static inline int8_t tsl9InputStepTickPure(uint8_t pattern, uint8_t step) {
+  if (pattern == TSL9_INPUT_PATTERN_PAIR_PURE)
+    return pairTicks[step < 2u ? step : 1u];
+  if (pattern == TSL9_INPUT_PATTERN_DOWN_UP_PURE)
+    return downUpTicks[step < 2u ? step : 1u];
+  return fourStepTicks[step < 4u ? step : 3u];
 }
 
 static inline uint8_t tsl9InputMuxPure(const uint8_t data[8]) {
@@ -224,7 +256,9 @@ class Tsl9InputSchedulerPure {
             !(in.completePairOnWarningClear &&
               actionPattern_ == TSL9_INPUT_PATTERN_PAIR_PURE) &&
             !(in.completeFourStepOnWarningClear &&
-              actionPattern_ == TSL9_INPUT_PATTERN_FOUR_STEP_PURE)) {
+              actionPattern_ == TSL9_INPUT_PATTERN_FOUR_STEP_PURE) &&
+            !(in.completeFourStepOnWarningClear &&
+              actionPattern_ == TSL9_INPUT_PATTERN_DOWN_UP_PURE)) {
           cancelWork(TSL9_INPUT_FAILURE_WARNING_CLEARED_PURE, in.nowMs);
           if (configuredPeriodicSeconds_ != 0u) armPeriodic(in.nowMs);
         } else if (!active_ &&
@@ -301,6 +335,7 @@ class Tsl9InputSchedulerPure {
     actionPeriodicSeconds_ = configuredPeriodicSeconds_;
     step_ = 0u;
     stepDeadlineMs_ = in.nowMs;
+    lastSentTick_ = 0;
     clearPending();
     retryPending_ = false;
     return currentStepCommand();
@@ -316,6 +351,8 @@ class Tsl9InputSchedulerPure {
       if (success) {
         cleanupPending_ = false;
         cleanupDeadlineMs_ = 0u;
+        cleanupTick_ = 0;
+        lastSentTick_ = 0;
         if (!startPending_) retryPending_ = false;
       } else {
         cleanupDeadlineMs_ = nowMs + TSL9_INPUT_RETRY_MS_PURE;
@@ -388,9 +425,11 @@ class Tsl9InputSchedulerPure {
             TSL9_INPUT_MODE_DEFAULT_PURE, 0u, 0, 0};
   }
 
-  static Tsl9InputCommandPure center(uint8_t mode) {
-    return {TSL9_INPUT_COMMAND_CENTER_PURE,
-            tsl9InputModeSanitizePure(mode), 0u, 0, 0};
+  static Tsl9InputCommandPure center(uint8_t mode, int8_t tick = 0) {
+    const uint8_t m = tsl9InputModeSanitizePure(mode);
+    return {TSL9_INPUT_COMMAND_CENTER_PURE, m, 0u,
+            (int8_t)(m == TSL9_INPUT_MODE_LEFT_VOLUME_PURE ? tick : 0),
+            (int8_t)(m == TSL9_INPUT_MODE_RIGHT_SPEED_PURE ? tick : 0)};
   }
 
   Tsl9InputCommandPure onStepCommandResult(
@@ -420,13 +459,15 @@ class Tsl9InputSchedulerPure {
           schedulePeriodicRetry(nowMs, TSL9_INPUT_RETRY_MS_PURE);
         }
       }
-      armCleanup(failedMode, nowMs);
-      return center(failedMode);
+      armCleanup(failedMode, nowMs, cleanupBalanceTickPure());
+      return center(failedMode, cleanupBalanceTickPure());
     }
 
+    lastSentTick_ = tsl9InputStepTickPure(actionPattern_, step_);
     if (step_ + 1u < sequenceLength()) {
+      const uint16_t gapMs = tsl9InputStepGapMsPure(actionPattern_, step_);
       ++step_;
-      stepDeadlineMs_ = nowMs + TSL9_INPUT_STEP_MS_PURE;
+      stepDeadlineMs_ = nowMs + gapMs;
       return none();
     }
 
@@ -457,10 +498,7 @@ class Tsl9InputSchedulerPure {
   }
 
   Tsl9InputCommandPure currentStepCommand() const {
-    static constexpr int8_t fourStepTicks[4] = {1, 0, -1, 0};
-    static constexpr int8_t pairTicks[2] = {1, -1};
-    const int8_t tick = actionPattern_ == TSL9_INPUT_PATTERN_PAIR_PURE
-        ? pairTicks[step_] : fourStepTicks[step_];
+    const int8_t tick = tsl9InputStepTickPure(actionPattern_, step_);
     return {TSL9_INPUT_COMMAND_STEP_PURE, actionMode_, step_,
             (int8_t)(actionMode_ == TSL9_INPUT_MODE_LEFT_VOLUME_PURE
                          ? tick : 0),
@@ -468,10 +506,21 @@ class Tsl9InputSchedulerPure {
                          ? tick : 0)};
   }
 
-  void armCleanup(uint8_t mode, uint32_t nowMs) {
+  void armCleanup(uint8_t mode, uint32_t nowMs, int8_t tick = 0) {
     cleanupPending_ = true;
     cleanupMode_ = tsl9InputModeSanitizePure(mode);
+    cleanupTick_ = tick;
     cleanupDeadlineMs_ = nowMs;
+  }
+
+  // A DOWN-UP gesture must end net zero. When it is cancelled after the down
+  // tick was already on the wire, the cleanup sends the opposite tick so the
+  // knob returns to where it started instead of one notch off. The older
+  // waveforms keep their historical center-only cleanup.
+  int8_t cleanupBalanceTickPure() const {
+    if (actionPattern_ != TSL9_INPUT_PATTERN_DOWN_UP_PURE) return 0;
+    if (lastSentTick_ == 0) return 0;
+    return (int8_t)(-lastSentTick_);
   }
 
   Tsl9InputCommandPure serviceCleanup(const Tsl9InputInputsPure &in) {
@@ -482,7 +531,7 @@ class Tsl9InputSchedulerPure {
         (uint32_t)(in.nowMs - lastManualMs_) <
             TSL9_INPUT_MANUAL_QUIET_MS_PURE)
       return none();
-    return center(cleanupMode_);
+    return center(cleanupMode_, cleanupTick_);
   }
 
   void cancelWork(Tsl9InputFailurePure reason, uint32_t nowMs) {
@@ -500,7 +549,8 @@ class Tsl9InputSchedulerPure {
       ++failureCancelCount_;
       lastFailure_ = reason;
     }
-    if (wasActive && !cleanupPending_) armCleanup(cleanupMode, nowMs);
+    if (wasActive && !cleanupPending_)
+      armCleanup(cleanupMode, nowMs, cleanupBalanceTickPure());
   }
 
   void cancelAndRetry(Tsl9InputFailurePure reason,
@@ -569,7 +619,7 @@ class Tsl9InputSchedulerPure {
   }
 
   uint8_t sequenceLength() const {
-    return actionPattern_ == TSL9_INPUT_PATTERN_PAIR_PURE ? 2u : 4u;
+    return actionPattern_ == TSL9_INPUT_PATTERN_FOUR_STEP_PURE ? 4u : 2u;
   }
 
   bool initialized_ = false;
@@ -592,6 +642,8 @@ class Tsl9InputSchedulerPure {
   uint16_t actionPeriodicSeconds_ = 0u;
   bool actionWarningEdgeOnly_ = false;
   uint8_t cleanupMode_ = TSL9_INPUT_MODE_DEFAULT_PURE;
+  int8_t cleanupTick_ = 0;
+  int8_t lastSentTick_ = 0;
   uint8_t step_ = 0u;
   uint32_t stepDeadlineMs_ = 0u;
   uint32_t repeatDeadlineMs_ = 0u;

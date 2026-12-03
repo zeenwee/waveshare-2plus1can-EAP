@@ -43,7 +43,6 @@
 #endif
 #include "index_html.h"
 #include "fw_lang.h"
-#include "lab_fonts.h"
 #include "dashboard_icon.h"
 #include "vehicle_profile.h"
 #include "summon_state_pure.h"
@@ -71,8 +70,9 @@
 #include "fixed_point_pure.h"
 #include "text_format_arduino.h"
 #include "json_writer_arduino.h"
+#include "wifi_boot_window_pure.h"
 
-#define FW_VERSION "v3.30.3-ws2ch.12"
+#define FW_VERSION "v3.30.3-ws2ch.14"
 
 #include "continuous_ap_fsm_pure.h"
 #include "ota_rollback.h"
@@ -222,6 +222,9 @@ void setup() {
   tlsNrLoad();  // TLSSC 0x331 补发：加载上次缓存的 SELF_DRIVING 载荷
   continuousApControlLoad();
   nagCfgLoad();
+  // The nag snapshot restores its own copy of the DND scroll waveform, so the
+  // DOWN-UP default has to be published after that restore, not before it.
+  nagRightScrollWaveformMigration();
   summonCfgLoad();
   ulcCfgLoadAndMigrate();
   retiredLabSpeedSettingsCleanup();
@@ -267,6 +270,9 @@ void setup() {
   T2CAN_SERIAL_PRINTLN("Driver-wake power detected. Starting CAN init immediately...");
 
   // ══ Init CAN A (MCP2515) ══
+#if defined(BOARD_WAVESHARE_S3_CAN_2CH)
+  ws2chDualRxRequired = !featureCfgReadOk || !activeCanAAbsent();
+#endif
 #if MCP2515_PRESENT
   T2CAN_SERIAL_PRINTLN("[CAN A] Initializing MCP2515...");
 #if MCP2515_RST >= 0
@@ -285,6 +291,8 @@ void setup() {
   mcpSpiStarted = true;
 #endif
 
+  canAConfiguredAbsentAtBoot = activeCanAAbsent();
+  canAConfiguredAbsent = canAConfiguredAbsentAtBoot;
   if (activeCanAAbsent()) {
     // 单 CAN 模式：CAN A（丝印 CAN_2）物理缺席。MCP2515 只做 SPI reset，
     // 停在 configuration 模式 —— 收发器不发不收，悬空的 9/10 不会
@@ -295,12 +303,23 @@ void setup() {
     }
   } else {
     if (!mcpInitChecked()) {
-      T2CAN_SERIAL_PRINTLN("[CAN A] MCP2515 init failed! Rebooting...");
-      restartT2CanSafely();
+      // CAN A 初始化失败。默认已经是双 CAN，所以这里不能再把板子拖进重启
+      // 循环：那样连仪表盘都起不来，也就没人能在面板上改设置、也没人能
+      // 刷新固件。退回到「CAN A 缺席」运行：CAN B 照常工作，CAN A 保持
+      // 静默（不会往总线上打错误帧），串口留一行明确的错误。下次上电会
+      // 再试一次 CAN A —— 换件或修好接线后不用重刷固件也能自愈。
+      T2CAN_SERIAL_PRINTLN("[CAN A] MCP2515 init failed -> continuing with CAN A absent");
+      canAStartupInitFailed = true;
+      canAAbsent = true;
+      if (!mcpParkForAbsentBus()) {
+        T2CAN_SERIAL_PRINTLN("[CAN A] absent-bus park failed! Rebooting...");
+        restartT2CanSafely();
+      }
+    } else {
+      T2CAN_SERIAL_PRINTF("[CAN A] MCP2515 ready (500 kbps, clk=%s)\n",
+                    (MCP_CLOCK == MCP_16MHZ) ? "16MHz" :
+                    (MCP_CLOCK == MCP_8MHZ)  ? "8MHz" : "20MHz");
     }
-    T2CAN_SERIAL_PRINTF("[CAN A] MCP2515 ready (500 kbps, clk=%s)\n",
-                  (MCP_CLOCK == MCP_16MHZ) ? "16MHz" :
-                  (MCP_CLOCK == MCP_8MHZ)  ? "8MHz" : "20MHz");
   }
 
   // ══ Init CAN B (TWAI) ══
@@ -343,7 +362,6 @@ void setup() {
       restartT2CanSafely();
     }
   } else {
-    canTaskMcpQuiesced = true;   // 任务不存在：停止流程不必等它归位
     T2CAN_SERIAL_PRINTLN("[CAN A] absent-bus mode: CAN A RX task not started");
   }
 

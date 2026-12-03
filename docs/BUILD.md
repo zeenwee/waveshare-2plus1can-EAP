@@ -13,7 +13,7 @@
 `PSRAM=opi` 必须显式给出。这块板是 ESP32-S3R8（8 MB 八线 PSRAM），菜单默认的 quad 会让
 固件起不来。
 
-## 一次生成全部产物
+## 生成 WS2CH 中文发布产物
 
 ```powershell
 python tools/release.py `
@@ -25,8 +25,8 @@ python tools/release.py `
 
 脚本做的事：
 
-1. 按语言重新生成 `index_html.h`（源文件 `dashboard_source.html` / `zh-CN/dashboard_source_zh-CN.html` 保持不动）；
-2. 两个变体各编译一次；
+1. 从唯一生产面板源码 `dashboard_source.html` 生成中文 `index_html.h`。界面使用系统字体；
+2. 编译一次 WS2CH 固件；
 3. 校验：镜像大小、`esptool image-info` 段、必须存在的函数符号与功能字符串；
 4. 生成整片镜像（`esptool merge-bin`，`0x0` 起）；
 5. 写 `dist/manifest.json`（字节数与 SHA-256）。
@@ -39,43 +39,27 @@ python tools/release.py `
 多处调用的函数；单点函数改用“只有它才会写出的字符串”证明（例如
 `<BODY>Success</BODY>`、`webLoopMaxGapMs`、`331replay`）。
 
-## 只编一个语言（调试用）
+## 按板型构建中文固件
 
 ```powershell
 powershell -File Compile-T2CAN-Variants.ps1 -ArduinoCli <arduino-cli.exe> -Python <python.exe>
 ```
 
-产物在 `Final-Build/`，命名 `*.ws2ch.OTA.bin` / `*.ws2ch.FULLFLASH.merged.bin`。
+默认板型为 WS2CH。产物在 `Final-Build/`，命名为 `*.ws2ch.zh-CN.OTA.bin` 和 `*.ws2ch.zh-CN.FULLFLASH.merged.bin`。
 
 ## 发布清单
 
-1. `dist/` 四个 bin + `manifest.json` 上传到 GitHub Release（tag `v3.30.3-ws2ch.10`）；
-2. `gh-pages` 分支放 `web/` 的内容（**必须是仓库根目录**，manifest 里的路径是相对的 `bin/...`）；
-3. GitHub Pages 指向 `gh-pages` 根。
+本次 WS2CH 发布包括 `T2CAN-ws2ch-v<版本>-zh.app.bin`、`T2CAN-ws2ch-v<版本>-zh.factory.bin` 和相应的 `manifest.json`。版本取自主 sketch 的 `FW_VERSION`。归档目录可能同时包含历史中英文镜像，上传文件以本次清单为准。
 
-### 发版通道：默认预发布
+网页刷写从 `web/manifest-zh.json` 读取版本和整片镜像的相对路径，当前指向 `web/bin/factory-zh.bin`。更换网页版本时应同时核对清单版本、起始偏移（0）及镜像与发布清单的 SHA-256。仅更新面板源码不会改变网页已提供的固件。
 
-```powershell
-python tools/make_release.py dist            # 预发布，未实车验证的版本都用这个
-python tools/make_release.py dist --stable   # 正式版，只有实车验证过才用
-```
+`python tools/build_site.py` 从同一中文面板生成网页总览和离线演示。GitHub Pages 发布 `web/` 目录的内容，目录内的相对路径须保持一致。
 
-不加 `--stable` 时脚本会写成 GitHub 的 **pre-release**，并在说明开头自动加上
-“未实车验证”的提示。这一点是硬要求：
+### 发布前检查
 
-- 固件内的在线更新检查走 `/releases/latest`，该接口**只返回正式版**，
-  所以预发布不会被自动推给别的用户；
-- 预发布可以随便提 tag、随便重发，不会占掉“最新正式版”的位置给外人造成误升级。
-
-只有你自己上车跑过一趟、确认 CAN 和功能都正常，才加 `--stable` 升正式版。
-
-## 发布前的硬性检查
-
-- [ ] 两个变体都过了 `release.py` 的全部校验；
-- [ ] `web/bin/factory-*.bin` 与 `dist/*.factory.bin` 的 SHA-256 一致；
-- [ ] `manifest-*.json` 里的 `offset` 是 `0`（整片镜像）；
-- [ ] `README.zh-CN.md` 里的接线表与 `docs/WIRING_X179.md` 一致；
-- [ ] 明确写出“未在真车验证”，并且没有用 `--stable` 发版。
+- 确认 WS2CH 中文镜像通过 `release.py` 的全部校验，并核对网页清单与发布清单。
+- 核对 README 中的接线表与 `docs/WIRING_X179.md` 一致。
+- 延续现有发布约定，未经实车验证的版本以 GitHub pre-release 发布，并在发行说明中标明验证范围。面板查询的 `/releases/latest` 只列正式版。
 
 ## 不要做的事
 

@@ -17,6 +17,7 @@ using esp_err_t=int;
 uint32_t clockMs=100,epoch=1;uint32_t millis(){return clockMs;}
 uint8_t activeVehicleProfile=4,activeVehicleTopology=2;
 bool mcpReady=true,twaiReady=true,canTxAdministrativeHold=false,usbHold=false;
+bool canTxPhysicalInputsReadyLocked(){return true;}
 int canTxBarrierMutex=1;bool held=false,beginOk=true,putOk=true;uint32_t stored=0x100;unsigned putCalls=0;
 int xSemaphoreTake(int,int){if(held)return 0;held=true;return 1;}
 void xSemaphoreGive(int){assert(held);held=false;}

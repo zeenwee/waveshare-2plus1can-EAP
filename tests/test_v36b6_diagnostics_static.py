@@ -36,7 +36,7 @@ assert 'static void canATraceFreezeBusOff(' in runtime
 status_start = runtime.index('// ── STATUS CHECK / RECOVERY (1 Hz) ──')
 status_end = runtime.index('vTaskDelay(1);', status_start)
 status = runtime[status_start:status_end]
-assert 'bool busOff = (eflg & MCP2515::EFLG_TXBO) || (consecutive > 5);' in status
+assert 'const bool busOff = (eflg & MCP2515::EFLG_TXBO) != 0;' in status
 assert 'canATraceFreezeBusOff(' in status
 assert status.index('canATraceFreezeBusOff(') < status.index('mcpReinit()')
 
@@ -66,7 +66,7 @@ assert 'async function downloadResearchCaptureCsv()' in html
 assert "response.body.getReader()" in html
 assert 'new Blob(parts' in html
 assert 'downloadProgress' in html
-assert "Downloading… ${downloadProgress}%" in html
+assert "正在下载… ${downloadProgress}%" in html
 assert "$('researchCapDownload').onclick=downloadResearchCaptureCsv" in html
 assert 'if(otaUploading||downloadInProgress||document.hidden)return;' in html
 assert "downloadFile('/api/researchcapture/log.csv'" not in html

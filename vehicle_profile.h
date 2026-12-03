@@ -515,6 +515,10 @@ static volatile uint8_t activeTurnSignalVariant = TURN_SIGNAL_UNSET;
 // 在 ESP32-S3-RS485-CAN 上这块板根本没有 MCP2515，canAAbsent 恒为真
 // （见下方 activeCanAPresent），面板上的这个开关在该板型上不可用。
 static volatile bool canAAbsent = true;
+// Boot diagnostics stay unchanged when a new wiring choice is saved.
+static bool canAStartupInitFailed = false;
+static bool canAConfiguredAbsentAtBoot = false;
+static bool canAConfiguredAbsent = false;
 static volatile bool vehicleProfileSetupMode = true;
 static volatile bool vehicleProfileMigrationNotice = false;
 static volatile bool vehicleProfileNvsError = false;

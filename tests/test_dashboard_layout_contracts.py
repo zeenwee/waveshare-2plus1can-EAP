@@ -204,8 +204,6 @@ class DashboardLayoutContracts(unittest.TestCase):
 
         ROOT = Path(__file__).resolve().parents[1]
         DASH = (ROOT / "dashboard_source.html").read_text(encoding="utf-8")
-        API = (ROOT / "web_api.h").read_text(encoding="utf-8")
-        INO = next(ROOT.glob("*.ino")).read_text(encoding="utf-8")
 
         lab = DASH.split('<main class="page" data-page="lab">', 1)[1].split('</main>', 1)[0]
 
@@ -235,15 +233,23 @@ class DashboardLayoutContracts(unittest.TestCase):
         assert 'body.t2-2027 .page[data-page="lab"] .labDirectionCell .driveStateValue{' in DASH
         assert 'display:block' in DASH.split('body.t2-2027 .page[data-page="lab"] .labDirectionCell .driveStateValue{', 1)[1].split('}', 1)[0]
 
-        # The reference's Latin font is served locally to the ESP32 dashboard.
-        assert 'font-family:"Geist"' in DASH
-        assert '/fonts/geist-lab.woff2' in DASH
-        assert '/fonts/geist-mono-lab.woff2' in DASH
-        assert 'server.on("/fonts/geist-lab.woff2"' in API
-        assert 'server.on("/fonts/geist-mono-lab.woff2"' in API
-        assert '#include "lab_fonts.h"' in INO
-
         print("PASS v3.8 supplied LAB HTML parity and legacy-style override")
+
+    def test_lab_system_fonts(self):
+        from pathlib import Path
+
+        ROOT = Path(__file__).resolve().parents[1]
+        DASH = (ROOT / "dashboard_source.html").read_text(encoding="utf-8")
+        API = (ROOT / "web_api.h").read_text(encoding="utf-8")
+        INO = next(ROOT.glob("*.ino")).read_text(encoding="utf-8")
+
+        # LAB uses system fonts offline; no font assets are linked or served.
+        assert 'system-ui' in DASH
+        assert 'monospace' in DASH
+        assert '@font-face' not in DASH
+        assert '/fonts/geist' not in DASH
+        assert '/fonts/geist' not in API
+        assert '#include "lab_fonts.h"' not in INO
 
     def test_production_controls_and_fixed_status(self):
         """Retained from test_v37_dashboard_contract.py."""

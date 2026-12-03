@@ -1,12 +1,12 @@
 // Catches a telemetry refresh replacing persistent BUS OFF evidence with legacy age-only text.
-// Runs the production source and embedded HTML, real fonts and real poll/timer handlers.
+// Runs the production source and embedded HTML, system fonts and real poll/timer handlers.
 // API fixtures are synthetic: no controller, serial or CAN access.
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { launchBrowser } = require('./browser_test_runtime');
+const { launchBrowser, monitorSystemFonts } = require('./browser_test_runtime');
 const root = path.resolve(__dirname, '..');
 const output = process.env.DASHBOARD_DIAGNOSTICS_SCREENSHOT_DIR || '/private/tmp/t2can-v3264-diag-ui';
 const ids = ['sysMcpBusOffSnap','sysTwaiBusOffAge','sysTwaiBusOffSnap','sysCanATxTrace','sysCanBTxTrace'];
@@ -17,8 +17,6 @@ function array(header, name) {
 }
 const source = fs.readFileSync(path.join(root, 'dashboard_source.html'), 'utf8');
 const embedded = zlib.gunzipSync(array(fs.readFileSync(path.join(root,'index_html.h'),'utf8'),'INDEX_HTML_GZ')).toString();
-const fontHeader = fs.readFileSync(path.join(root,'lab_fonts.h'),'utf8');
-const fonts = {'/fonts/geist-lab.woff2':array(fontHeader,'LAB_GEIST_FONT'),'/fonts/geist-mono-lab.woff2':array(fontHeader,'LAB_GEIST_MONO_FONT')};
 const saved = {busOffRecordBoot:'CURRENT_BOOT',busOffPersistState:'SAVED',busOffPersistError:'NONE'};
 const previous = {busOffRecordBoot:'PREVIOUS_BOOT',busOffEventUptimeMs:25000,busOffPersistState:'LOADED',busOffPersistError:'NONE'};
 const baseStats = {
@@ -108,10 +106,11 @@ async function validate(variant) {
   const browser=await launchBrowser();let stats=baseStats,systemRequests=0;
   try {
     const page=await browser.newPage({viewport:{width:390,height:1100}});
+    const assertSystemFonts = monitorSystemFonts(page);
     page.on('pageerror',error=>report.pageErrors.push({variant,error:error.message}));
     await page.route('**/*',route=>{
       const url=new URL(route.request().url());if(url.origin!=='http://diagnostics.test')return route.abort();
-      const font=fonts[url.pathname];if(font)return route.fulfill({contentType:'font/woff2',body:font});
+      if(route.request().resourceType()==='font')return route.abort();
       if(!url.pathname.startsWith('/api/'))return route.fulfill({contentType:'text/html; charset=utf-8',body:variant==='source'?source:embedded});
       let data={};if(url.pathname==='/api/profile/status')data={setupMode:false,profile:1,topology:1,turn:0};
       else if(url.pathname==='/api/features/status')data={lab:true,s3xy:true};
@@ -123,8 +122,7 @@ async function validate(variant) {
     await page.evaluate(()=>{universalBootReady=false;openPanel('panelDiag')});
     // Let the production panel transition's one deferred poll finish before isolated telemetry cases.
     await page.waitForTimeout(450);
-    await page.evaluate(async()=>{await Promise.all([document.fonts.load('400 14px "Geist"'),document.fonts.load('400 12px "Geist Mono"')]);await document.fonts.ready});
-    assert.deepEqual(await page.evaluate(()=>[...document.fonts].map(face=>({family:face.family,status:face.status})).sort((a,b)=>a.family.localeCompare(b.family))),[{family:'Geist',status:'loaded'},{family:'Geist Mono',status:'loaded'}],'Real firmware fonts must load');
+    await assertSystemFonts();
     // Prime separate heartbeat rows so their first legitimate render cannot move later rows.
     await page.evaluate(async stats=>{await fetchSys(stats);renderHeartbeatSnapshot()},baseStats);
     const scenarios=[];for(const item of cases)scenarios.push(await checkScenario(page,variant,item));
@@ -158,6 +156,7 @@ async function validate(variant) {
       await page.evaluate(()=>{$('sysTwaiState').scrollIntoView({block:'start'})});
       await page.screenshot({path:path.join(output,variant+'-'+width+'-'+theme+'-can-b.png')});
     }
+    await assertSystemFonts();
     assert.deepEqual(report.pageErrors,[],'No browser runtime errors');
   } finally {await browser.close()}
 }

@@ -2,15 +2,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { launchBrowser } = require('./browser_test_runtime');
+const { launchBrowser, monitorSystemFonts } = require('./browser_test_runtime');
 const root = path.resolve(__dirname, '..');
-const fontHeader = fs.readFileSync(path.join(root, 'lab_fonts.h'), 'utf8');
-const fontBytes = symbol => Buffer.from(fontHeader.match(new RegExp(`${symbol}\\[\\][^{]*\\{([\\s\\S]*?)\\};`))[1].match(/0x[\da-f]+/gi).map(x => parseInt(x, 16)));
-const fonts = {
-  '/fonts/geist-lab.woff2': fontBytes('LAB_GEIST_FONT'),
-  '/fonts/geist-mono-lab.woff2': fontBytes('LAB_GEIST_MONO_FONT'),
-};
-
 // Detect a dropped KOREA selection, a YL-only UI gate, incorrect bus labels,
 // stale stock-monitor values, and rejection paths that re-enable unsupported TX.
 async function check(html, label) {
@@ -18,13 +11,13 @@ async function check(html, label) {
   // Give each artifact its own browser lifetime instead of reusing that process.
   const browser = await launchBrowser();
   const page = await browser.newPage({ viewport: { width: 320, height: 844 } });
+  const assertSystemFonts = monitorSystemFonts(page);
   let stats = { countrySupported: true, countryMode: 0, countryGateOpen: false };
   let reject = false;
   const writes = [];
   await page.route('http://country.test/**', async route => {
     const u = new URL(route.request().url());
     if (u.pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
-    if (fonts[u.pathname]) return route.fulfill({ contentType: 'font/woff2', body: fonts[u.pathname] });
     let body = {};
     let status = 200;
     if (u.pathname === '/api/country/update') {
@@ -85,6 +78,7 @@ async function check(html, label) {
       const dir=process.env.DASHBOARD_SCREENSHOT_DIR;if(dir){fs.mkdirSync(dir,{recursive:true});await page.screenshot({path:path.join(dir,`country-${label}-${width}-${theme}.png`),fullPage:true,animations:'disabled'});}
       }
     }
+    await assertSystemFonts();
   } finally { await browser.close(); }
 }
 

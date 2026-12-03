@@ -27,7 +27,7 @@
 
 ## 页面预览
 
-下面是本仓库固件**实际渲染出来的面板页面**（用生产面板源码 + 离线模拟 API 生成，不会与固件漂移）。
+当前固件使用中文面板，两种板型共用根目录的 `dashboard_source.html`。下面的截图记录历史版本。当前界面可通过 [中文离线演示](web/demo/dashboard.html) 查看。
 
 **板 2（ESP32-S3-RS485-CAN）首次开机** —— 面板识别出「本板没有 CAN A」，
 因此只提供唯一合法的拓扑选项「Party CAN only」，并隐藏本板跑不了的 Model Y L / Model S/X：
@@ -51,7 +51,7 @@
 
 ![板 2 功能面板](docs/images/preview-dual-settings.png)
 
-> 重新生成：`python tools/build_demo_preview.py <out.html> --lang en|zh --step vehicle|topology|turn`，
+> 重新生成中文预览：`python tools/build_demo_preview.py preview.html`，
 > 再用无头浏览器截图。预览驱动脚本只存在于生成的 HTML 里，不会进固件。
 
 ---
@@ -137,9 +137,9 @@ X179 的三对总线分工是固定的，而 CAN 通道只有两个：
 
 ---
 
-## 下载
+## 历史固件下载（.12）
 
-固件包在 GitHub Release 上（**pre-release**，未实车验证）：
+以下是双语版本 `.12` 的发布存档（**pre-release**，未实车验证）：
 
 <https://github.com/zeenwee/waveshare-2plus1can-EAP/releases/tag/v3.30.3-ws2ch.12>
 
@@ -211,12 +211,7 @@ flashing\FLASH-RS485CAN.bat COM3    # 板 2（自带分区表读取与校验闸�
 .\Compile-T2CAN-Variants.ps1 -ProjectPath . -Board ws2ch
 ```
 
-脚本会依次编译英文与中文界面，把最终产物写进 `Final-Build/`。
-只改了一侧界面时可以用 `-Language zh-CN`（或 `en`）只编那一侧，产物文件名不变：
-
-```powershell
-.\Compile-T2CAN-Variants.ps1 -ProjectPath . -Board rs485can -Language zh-CN
-```
+每次只生成所选板型的中文固件，产物写入 `Final-Build/`。两种板型分别保留 `ws2ch.zh-CN` 和 `wsrs485.zh-CN` 文件名标识。
 
 ### 测试
 
@@ -242,8 +237,7 @@ pin_config.h                        板型选择 / CAN 控制器能力集 / 引�
 vehicle_profile.h                   拓扑角色表（唯一真值源）+ 板级门控
 can_core.h / can_runtime.h          NAG 引擎（槽位参数化）与 CAN 运行时
 vehicle_logic.h / web_api.h         功能门控与 Web API
-dashboard_source.html               英文面板源码
-zh-CN/                              中文面板源码
+dashboard_source.html               唯一生产面板源码（简体中文）
 flashing/                           刷机脚本与分区表校验工具
 docs/                               接线、构建、变更记录、双板方案与实现规格
 tests/                              测试套件

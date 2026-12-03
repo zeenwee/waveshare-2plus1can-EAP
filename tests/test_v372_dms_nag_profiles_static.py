@@ -17,5 +17,5 @@ assert "labMenuEnabled" not in active
 assert 'jw.boolean("supported", activeProfileDmsNagSupported());' in web
 assert 'jw.boolean("dmsNagSupported", activeProfileDmsNagSupported());' in web
 assert "YL ONLY" not in dash
-assert "Request cabin-camera monitoring off during Autopilot." in dash
+assert "请求在自动辅助驾驶期间关闭车内摄像头监控。" in dash
 print("PASS standalone DMS profile capability contract")

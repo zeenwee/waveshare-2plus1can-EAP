@@ -25,6 +25,7 @@ struct Server {Client& client(){return ::client;}HTTPUpload& upload(){return ::u
 bool otaInProgress=false,otaSuccess=false,otaError=false, safe=true,stopped=false;
 unsigned otaBytes=0,otaTotal=0,otaAttempt=0;const char*otaStage="idle";uint8_t otaUpdateError=0;bool otaUploadEnded=false;char otaErrMsg[160]={};int beginCalls=0,writes=0,reboots=0;
 bool prepareCanForMaintenance(){stopped=safe;return safe;}
+bool wifiBootWindowService(){return true;}
 void delay(int){}
 struct Updater {bool begin(int){++beginCalls;assert(stopped);return true;}uint8_t getError(){return 12;}const char*errorString(){return "error";}unsigned write(unsigned char*,unsigned n){++writes;assert(stopped);return n;}bool end(bool=false){return true;}void abort(){} } Update;
 void restartT2CanSafely(){assert(stopped);++reboots;}

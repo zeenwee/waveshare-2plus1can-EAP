@@ -105,9 +105,9 @@ class DashboardProfilesContracts(unittest.TestCase):
         assert 'body.t2-2027 .hiddenByProfile' in DASH
 
         # Empty S3XY registry remains a normal user-facing state.
-        assert "if(!devs.length){line.textContent='Ready to add an S3XY Button'" in DASH
-        assert 'No paired S3XY buttons.<br>Tap + Add Button to get started.' in DASH
-        assert 'Bluetooth is off.<br>Saved button settings remain preserved.' in DASH
+        assert 'line.textContent="准备添加 S3XY 按键"' in DASH
+        assert '尚未配对 S3XY 按键。<br>点击「+ 添加按键」开始配对。' in DASH
+        assert '蓝牙已关闭。<br>已保存的按键设置仍然保留。' in DASH
 
         print('dashboard profile/BLE visibility regression checks passed')
 

@@ -9,6 +9,31 @@ from contract_test_support import run_contract_cases
 
 class DiagnosticsContracts(unittest.TestCase):
 
+    def test_ws2ch_traffic_silence_never_requests_a_hardware_reset(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        runtime = (root / "can_runtime.h").read_text(encoding="utf-8")
+        supervisor = runtime.split("static void canSupervisorTask(void* arg) {", 1)[1]
+        heartbeats, traffic = supervisor.split("const bool bothFresh =", 1)
+        self.assertIn("CAN_REC_TASK_HEARTBEAT_TIMEOUT", heartbeats)
+        ws2ch = traffic.split("#if defined(BOARD_WAVESHARE_S3_CAN_2CH)", 1)[1].split("#else", 1)[0]
+        self.assertIn("canRecoverySleepCount++", ws2ch)
+        self.assertNotIn("requestCanSubsystemRestart(", ws2ch)
+        self.assertNotIn("recoveryHardReinitialize(", ws2ch)
+
+    def test_can_a_software_rejection_does_not_count_as_driver_failure(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        core = (root / "can_core.h").read_text(encoding="utf-8")
+        handler = core.split("static bool nagProcessTsl9Mcp(", 1)[1].split("return ok;", 1)[0]
+        rejected = handler.split("if (!attempted) {", 1)[1].split("}", 1)[0]
+        self.assertIn("nagDiagRecordTxBlock(txReason, nowMs);", rejected)
+        self.assertIn("return false;", rejected)
+        self.assertNotIn("mcpTxFail", rejected)
+        self.assertLess(handler.index("if (!attempted)"), handler.index("mcpTxFail++"))
+
     def test_can_busoff_persistence(self):
         """Retained from test_can_busoff_persistence_contract.py."""
         from pathlib import Path
@@ -153,7 +178,7 @@ class DiagnosticsContracts(unittest.TestCase):
         status_start = runtime.index('// ── STATUS CHECK / RECOVERY (1 Hz) ──')
         status_end = runtime.index('vTaskDelay(1);', status_start)
         status = runtime[status_start:status_end]
-        assert 'bool busOff = (eflg & MCP2515::EFLG_TXBO) || (consecutive > 5);' in status
+        assert 'const bool busOff = (eflg & MCP2515::EFLG_TXBO) != 0;' in status
         assert 'canATraceFreezeBusOff(' in status
         assert status.index('canATraceFreezeBusOff(') < status.index('mcpReinit()')
 
@@ -183,7 +208,7 @@ class DiagnosticsContracts(unittest.TestCase):
         assert "response.body.getReader()" in html
         assert 'new Blob(parts' in html
         assert 'downloadProgress' in html
-        assert "Downloading… ${downloadProgress}%" in html
+        assert "正在下载… ${downloadProgress}%" in html
         assert "$('researchCapDownload').onclick=downloadResearchCaptureCsv" in html
         assert 'if(otaUploading||downloadInProgress||document.hidden)return;' in html
         assert "downloadFile('/api/researchcapture/log.csv'" not in html
@@ -230,7 +255,8 @@ class DiagnosticsContracts(unittest.TestCase):
 
 
         ROOT = Path(__file__).resolve().parents[1]
-        INO = (ROOT / (ROOT.name + ".ino")).read_text()
+        sketch, = ROOT.glob("*.ino")
+        INO = sketch.read_text(encoding="utf-8")
         CORE = (ROOT / "can_core.h").read_text().replace('#include "mode_h_runtime.h"', (ROOT / "mode_h_runtime.h").read_text())
         RUNTIME = (ROOT / "can_runtime.h").read_text()
         API = (ROOT / "web_api.h").read_text()
@@ -416,7 +442,7 @@ class DiagnosticsContracts(unittest.TestCase):
             HTML.index("async function saveResearchMode()"):
             HTML.index("async function saveAllResearchLabels()")
         ]
-        assert "capture mode change failed" in save_mode
+        assert "记录模式更改失败" in save_mode
         assert "alert(" in save_mode
 
         print("PASS v3.29.1 stable two-mode research capture contract")

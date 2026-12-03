@@ -2,7 +2,6 @@
 """Build an offline dashboard preview from the current production source."""
 
 import argparse
-import base64
 from pathlib import Path
 
 
@@ -15,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
-    parser.add_argument("--lang", choices=("en", "zh"), default="en")
+    parser.add_argument("--lang", choices=("zh",), default="zh", help=argparse.SUPPRESS)
     parser.add_argument(
         "--step",
         choices=("vehicle", "topology", "turn"),
@@ -24,15 +23,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    src = (ROOT / "dashboard_source.html" if args.lang == "en"
-           else ROOT / "zh-CN" / "dashboard_source_zh-CN.html")
-    html = src.read_text(encoding="utf-8")
-    for filename, url in (
-        ("geist-latin.woff2", "/fonts/geist-lab.woff2"),
-        ("geist-mono-latin.woff2", "/fonts/geist-mono-lab.woff2"),
-    ):
-        data = base64.b64encode((ROOT / "fonts" / filename).read_bytes()).decode("ascii")
-        html = html.replace(url, "data:font/woff2;base64," + data)
+    html = (ROOT / "dashboard_source.html").read_text(encoding="utf-8")
 
     # Prefer the offline shim that ships with the published demo; it implements
     # the full current API surface. Fall back to the older simulator.
@@ -53,7 +44,7 @@ def main() -> None:
     driver = """<script id="t2can-preview-driver">
 (()=>{
   const q=new URLSearchParams(location.search);
-  const step=q.get('previewStep');
+  const step=q.get('previewStep')||'__PREVIEW_STEP__';
   if(step&&step!=='vehicle'){
     const pick=(sel,ms)=>setTimeout(()=>{const el=document.querySelector(sel);if(el)el.click();},ms);
     if(step==='topology')pick('.vehicleChoice[data-vehicle="MODEL_3_HIGHLAND"]',700);
@@ -67,7 +58,7 @@ def main() -> None:
 })();
 </script>
 """
-    html = html.replace("</head>", driver + "</head>", 1)
+    html = html.replace("</head>", driver.replace("__PREVIEW_STEP__", args.step) + "</head>", 1)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(html, encoding="utf-8")
     print(f"preview={args.output} bytes={args.output.stat().st_size} step={args.step}")

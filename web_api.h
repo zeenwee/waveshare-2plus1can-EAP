@@ -51,12 +51,14 @@ static String nagCfgToJson() {
   portEXIT_CRITICAL(&nagCfgMux);
   bool torqueRightScrollEnabled, tsl9RightPeriodicEnabled;
   uint16_t torqueRightScrollInterval, tsl9RightPeriodicInterval;
-  uint8_t torqueRightScrollPattern;
+  uint8_t torqueRightScrollPattern, torqueRightScrollTarget;
   portENTER_CRITICAL(&nagRightScrollMux);
   torqueRightScrollEnabled = nagTorqueRightScrollEnabled;
   torqueRightScrollInterval = nagTorqueRightScrollIntervalSeconds;
   torqueRightScrollPattern =
       nagRightScrollPatternSanitize(nagTorqueRightScrollPattern);
+  torqueRightScrollTarget =
+      nagRightScrollTargetSanitize(nagTorqueRightScrollTarget);
   tsl9RightPeriodicEnabled = nagTsl9RightPeriodicEnabled;
   tsl9RightPeriodicInterval = nagTsl9RightPeriodicIntervalSeconds;
   portEXIT_CRITICAL(&nagRightScrollMux);
@@ -77,6 +79,7 @@ static String nagCfgToJson() {
   jw.boolean("torqueRightScrollEnabled", torqueRightScrollEnabled);
   jw.u32("torqueRightScrollIntervalSeconds", torqueRightScrollInterval);
   jw.u32("torqueRightScrollPattern", torqueRightScrollPattern);
+  jw.u32("torqueRightScrollTarget", torqueRightScrollTarget);
   jw.boolean("tsl9RightPeriodicEnabled", tsl9RightPeriodicEnabled);
   jw.u32("tsl9RightPeriodicIntervalSeconds", tsl9RightPeriodicInterval);
   jw.u32("tsl9LegacyRoute", tsl9LegacyRouteSanitizePure(c.tsl9LegacyRoute));
@@ -124,6 +127,13 @@ static String nagCfgToJson() {
   jw.endArray();
   jw.finish();
   return s;
+}
+
+static void writeCanAStartupDiagnostics(JsonWriterArduino &jw) {
+  const char *state = !MCP2515_PRESENT ? "not-present" :
+                      canAStartupInitFailed ? "init-failed" :
+                      canAConfiguredAbsentAtBoot ? "configured-off" : "started";
+  jw.string("canAStartup", state);
 }
 
 static String nagStatsToJson() {
@@ -309,6 +319,7 @@ static String nagStatsToJson() {
   jw.u32("dasAgeMs", (uint32_t)((dasLast == 0) ? 999999UL : (uint32_t)(now-dasLast)));
   jw.u32("stStaleMs", (uint32_t)((c.lastSteeringMs == 0) ? 999999UL : (now - c.lastSteeringMs)));
   jw.i32("canAState", (int32_t)(mcpState));
+  writeCanAStartupDiagnostics(jw);
   jw.boolean("canAAbsent", canAAbsent);
   jw.boolean("apActive", apValid && apActive);
   jw.u32("lastTxAgeMs", (uint32_t)(lastTx ? (uint32_t)(now-lastTx) : 999999UL));
@@ -1102,6 +1113,7 @@ static String canTrafficStatsToJson() {
   s.reserve(384);
   JsonWriterArduino jw(s);
   jw.boolean("mcpTrafficSeen", t.mcpSeen);
+  writeCanAStartupDiagnostics(jw);
   jw.boolean("mcpTrafficOnline", t.mcpOnline);
   jw.u32("mcpTrafficAgeMs", t.mcpAgeMs);
   jw.boolean("twaiTrafficSeen", t.twaiSeen);
@@ -1200,6 +1212,7 @@ static String systemStatsToJson() {
   jw.boolean("twaiReady", twaiReady);
   const CanTrafficUiSnapshot traffic = canTrafficUiSnapshot();
   jw.boolean("mcpTrafficSeen", traffic.mcpSeen);
+  writeCanAStartupDiagnostics(jw);
   jw.boolean("mcpTrafficOnline", traffic.mcpOnline);
   jw.u32("mcpTrafficAgeMs", (uint32_t)(traffic.mcpAgeMs));
   jw.boolean("twaiTrafficSeen", traffic.twaiSeen);
@@ -1692,6 +1705,13 @@ static bool wifiStaClientGraceUsed = false;
 // a hotspot. Turning it off keeps the old always-on AP behaviour.
 static bool wifiApParkEnabled = true;
 
+// The maintenance window restarts on every MCU boot. Only the web task
+// owns the radio and transitions it through open, closing and closed.
+static uint16_t wifiBootWindowMinutes = WIFI_BOOT_WINDOW_DEFAULT_MINUTES_PURE;
+enum class WifiWindowState : uint8_t { Open, Closing, Closed };
+static WifiWindowState wifiWindowState = WifiWindowState::Open;
+static uint32_t wifiLastStopAttemptMs = 0;
+
 static const uint8_t WIFI_STA_PROBE_SLICE_MS = 40u;
 static const uint32_t WIFI_STA_PROBE_GAP_IDLE_MS = 260u;
 static const uint32_t WIFI_STA_PROBE_GAP_BUSY_MS = 900u;
@@ -1809,6 +1829,7 @@ static bool wifiApReArm() {
                       (unsigned)wifiApChannelUsed);
   WiFi.softAPdisconnect(false);
   vTaskDelay(pdMS_TO_TICKS(60));
+  if (!wifiBootWindowService()) return false;
   WiFi.mode(WIFI_AP_STA);
   wifiStaForceNoSleep();
   vTaskDelay(pdMS_TO_TICKS(60));
@@ -1833,6 +1854,7 @@ static void wifiApPark() {
   wifiApResumeTries = 0;
   WiFi.softAPdisconnect(true);
   delay(60);
+  if (!wifiBootWindowService()) return;
   WiFi.mode(WIFI_STA);
   wifiStaForceNoSleep();
   wifiApClientCount = 0;
@@ -1850,6 +1872,7 @@ static bool wifiApResume() {
   if (!ssid.length() || !password.length()) wifiApLoadConfig(ssid, password);
   T2CAN_SERIAL_PRINTF("WiFi: bringing the dashboard AP back (channel %u)\n",
                       (unsigned)wifiApChannelUsed);
+  if (!wifiBootWindowService()) return false;
   WiFi.mode(WIFI_AP_STA);
   wifiStaForceNoSleep();
   delay(60);
@@ -1873,7 +1896,68 @@ static bool wifiApResume() {
   return true;
 }
 
+// ─── Boot window ─────────────────────────────────────────────────────────
+// How long the radio is allowed to stay visible after the board powers on.
+// The value lives in NVS next to the other Wi-Fi preferences, so it survives
+// a reflash and a factory reset of the feature settings.
+static void wifiBootWindowLoad() {
+  Preferences p;
+  if (!p.begin(T2CAN_WIFI_STA_NS, true)) return;
+  const uint16_t stored = p.getUShort(
+      "bootwin", WIFI_BOOT_WINDOW_DEFAULT_MINUTES_PURE);
+  p.end();
+  wifiBootWindowMinutes = wifiBootWindowMinutesSanitizePure(stored);
+}
+
+static bool wifiBootWindowPersist(uint16_t minutes) {
+  if (!wifiBootWindowMinutesValidPure(minutes)) return false;
+  Preferences p;
+  if (!p.begin(T2CAN_WIFI_STA_NS, false)) return false;
+  const bool ok = p.putUShort("bootwin", minutes) > 0u;
+  p.end();
+  return ok;
+}
+
+static uint64_t wifiBootWindowNowMs() {
+  return (uint64_t)esp_timer_get_time() / 1000ULL;
+}
+
+// Return false as soon as the window expires, including while a failed
+// driver shutdown is being retried. No new network work starts in that state.
+static bool wifiBootWindowService() {
+  if (wifiWindowState == WifiWindowState::Closed) return false;
+  const uint64_t now = wifiBootWindowNowMs();
+  if (wifiWindowState == WifiWindowState::Open) {
+    if (!wifiBootWindowExpiredPure(now, bootTime, wifiBootWindowMinutes)) return true;
+    wifiWindowState = WifiWindowState::Closing;
+    captivePortalStop();
+    if (wifiStaMdnsReady) {
+      MDNS.end();
+      wifiStaMdnsReady = false;
+    }
+    wifiApParked = false;
+    wifiApClientCount = 0;
+    wifiApClientSeenMs = 0;
+  } else if ((uint32_t)now - wifiLastStopAttemptMs < 1000u) {
+    return false;
+  }
+  wifiLastStopAttemptMs = (uint32_t)now;
+  // WIFI_OFF stops both AP and STA; the saved station credentials survive.
+  const bool stopped = WiFi.mode(WIFI_OFF);
+  wifi_mode_t mode = WIFI_MODE_NULL;
+  const esp_err_t result = esp_wifi_get_mode(&mode);
+  if (stopped && (result == ESP_ERR_WIFI_NOT_INIT ||
+                  (result == ESP_OK && mode == WIFI_MODE_NULL))) {
+    wifiWindowState = WifiWindowState::Closed;
+    T2CAN_SERIAL_PRINTLN("WiFi: boot window expired, radio off");
+  } else {
+    T2CAN_SERIAL_PRINTLN("WiFi: radio shutdown unconfirmed, retrying");
+  }
+  return false;
+}
+
 static void wifiStaService() {
+  if (!wifiBootWindowService()) return;
   if (!wifiStaEnabled || !wifiStaActiveSsid.length()) {
     // No uplink configured at all: the AP is the only network, so the captive
     // lure is harmless and helps the phone open the dashboard by itself.
@@ -1917,6 +2001,7 @@ static void wifiStaService() {
     } else if ((int32_t)(millis() - wifiApResumeAfterMs) >= 0) {
       wifiApResume();
     }
+    if (!wifiBootWindowService()) return;
   }
   // Nothing is associated and the AP does not even hold an address: the join
   // path left the radio unusable. Re-arm after a couple of consecutive polls
@@ -1929,6 +2014,7 @@ static void wifiStaService() {
       wifiApHealthFails = 0;
       wifiApHealthMs = millis();
       wifiApReArm();
+      if (!wifiBootWindowService()) return;
     }
   } else {
     wifiApHealthFails = 0;
@@ -1974,6 +2060,7 @@ static void wifiStaService() {
     if (wifiStaProbeStep()) {
       wifiStaProbeWaiting = false;
     }
+    if (!wifiBootWindowService()) return;
   }
   // Stop the DNS lure while an uplink exists, restore it when the uplink is
   // gone. Without this the phone keeps having every name answered by the
@@ -2091,6 +2178,7 @@ static void wifiStaService() {
     T2CAN_SERIAL_PRINTF("WiFi: joining %s on channel %u (known=%d, bssid=%d)\n",
                         wifiStaActiveSsid.c_str(), (unsigned)joinChannel,
                         (int)channelKnown, (int)wifiStaLastHitBssidValid);
+    if (!wifiBootWindowService()) return;
     wifiStaForceNoSleep();
     if (wifiStaLastHitBssidValid) {
       // Pinning the BSSID matters on a multi-AP SSID (mesh / repeater): without
@@ -2421,7 +2509,7 @@ static void wifiStaProbeBegin() {
 // WiFi.begin(). Called from wifiStaService() about once per second plus its
 // own short returns, so the whole sweep stays inside the web task budget.
 static bool wifiStaProbeStep() {
-  if (!wifiStaProbing) return false;
+  if (!wifiStaProbing || !wifiBootWindowService()) return false;
   const uint32_t now = millis();
   if (wifiStaProbeWaiting) {
     const int n = WiFi.scanComplete();
@@ -2505,7 +2593,7 @@ static bool wifiStaProbeStep() {
 // Kick off (or restart) the uplink join. Never switches the Wi-Fi mode away
 // from WIFI_AP_STA, so the fallback AP and its DHCP server stay untouched.
 static void wifiStaBegin() {
-  if (!wifiStaEnabled || !wifiStaActiveSsid.length()) return;
+  if (!wifiStaEnabled || !wifiStaActiveSsid.length() || !wifiBootWindowService()) return;
   WiFi.setHostname(T2CAN_MDNS_HOST);
   wifiStaForceNoSleep();
   // Auto-reconnect is left OFF on purpose. wifiStaService() owns the retry
@@ -2575,6 +2663,7 @@ static void wifiStaApply(bool enabled, const String &ssid, const String &pass) {
 static bool wifiApStartOnce(const String &ssid, const String &password,
                             uint8_t channel = 0) {
   for (uint8_t attempt = 0; attempt < 3; attempt++) {
+    if (!wifiBootWindowService()) return false;
     // channel 0 = let the driver pick. A fixed channel keeps the AP on a
     // predictable frequency so a phone that cached the network finds it again
     // after the radio has been busy with a scan.
@@ -2602,6 +2691,7 @@ static bool wifiApActivate(const String &requestedSsid, const String &requestedP
   // side joins an external network. Switching to plain WIFI_AP would silently
   // drop an established uplink; switching to plain WIFI_STA would remove the
   // only recovery path.
+  if (!wifiBootWindowService()) return false;
   WiFi.mode(WIFI_AP_STA);
   wifiStaForceNoSleep();
   delay(100);
@@ -2619,6 +2709,16 @@ static bool wifiApActivate(const String &requestedSsid, const String &requestedP
 
 static String wifiApJsonEscape(const String &in) {
   return escapedTextArduino(in.c_str(), in.length(), JsonTextPolicy::Wifi);
+}
+
+static void wifiWriteBootWindowStatus(JsonWriterArduino &jw) {
+  jw.u32("bootWindowMinutes", wifiBootWindowMinutes);
+  jw.boolean("bootWindowUnlimited", wifiBootWindowMinutes == WIFI_BOOT_WINDOW_UNLIMITED_PURE);
+  jw.u32("bootWindowRemainingSec", wifiWindowState == WifiWindowState::Open
+      ? wifiBootWindowRemainingSecPure(wifiBootWindowNowMs(), bootTime, wifiBootWindowMinutes)
+      : 0u);
+  jw.boolean("wifiRadioClosing", wifiWindowState == WifiWindowState::Closing);
+  jw.boolean("wifiRadioClosed", wifiWindowState == WifiWindowState::Closed);
 }
 
 static String wifiApStatusJson() {
@@ -2678,6 +2778,7 @@ static String wifiApStatusJson() {
   // the uplink owns the radio; `apPark` is the user preference.
   jw.boolean("apParked", wifiApParked);
   jw.boolean("apPark", wifiApParkEnabled);
+  wifiWriteBootWindowStatus(jw);
   // Relay state. `napt` is the user toggle; `relay` is whether forwarding is
   // actually live right now (toggle on AND an uplink is joined).
   jw.boolean("napt", wifiNaptEnabled);
@@ -2815,6 +2916,7 @@ static void httpWifiScan() {
   server.sendHeader("Cache-Control", "no-store");
   // The user is actively managing Wi-Fi: make sure the AP is there first.
   if (wifiApParked) wifiApResume();
+  if (!wifiBootWindowService()) return;
   const int n = WiFi.scanComplete();
   if (n == WIFI_SCAN_RUNNING) {
     server.send(200, "application/json",
@@ -2843,6 +2945,7 @@ static void httpWifiScan() {
       wifiStaUiScanStartMs = millis();
       WiFi.softAPdisconnect(true);
       delay(60);
+      if (!wifiBootWindowService()) return;
       WiFi.mode(WIFI_STA);
       wifiApClientCount = 0;
     }
@@ -3416,6 +3519,11 @@ static void httpOtaUpload() {
         otaErrMsg[0]  = '\0';
         T2CAN_SERIAL_PRINTF("[OTA] Start: %s\n", up.filename.c_str());
 
+        if (!wifiBootWindowService()) {
+            otaRecordFailure("begin", "Wi-Fi maintenance window expired", 0);
+            otaInProgress = false;
+            return;
+        }
         if (!prepareCanForMaintenance()) {
             otaRecordFailure("maintenance", "CAN stop not confirmed; OTA refused. Reboot required.", 0);
             return;
@@ -3426,6 +3534,12 @@ static void httpOtaUpload() {
         }
     } else if (up.status == UPLOAD_FILE_WRITE) {
         otaBytes += up.currentSize; // Received payload, including failed writes.
+        if (!otaError && !wifiBootWindowService()) {
+            otaRecordFailure("write", "Wi-Fi maintenance window expired", 0);
+            Update.abort();
+            otaInProgress = false;
+            return;
+        }
         if (!otaError) {
             otaStage = "write";
             if (Update.write(up.buf, up.currentSize) != up.currentSize) {
@@ -4202,6 +4316,8 @@ static String v3FeaturePolicyJson() {
   jw.boolean("bannedSupported", activeProfileBannedCarSupported());
   jw.boolean("canAAbsent", canAAbsent);
   jw.boolean("s3xy", s3xyBluetoothMasterIsEnabled());
+  writeCanAStartupDiagnostics(jw);
+  jw.boolean("canAConfiguredAbsent", canAConfiguredAbsent);
   jw.finish();
   return j;
 }
@@ -4225,6 +4341,41 @@ static bool httpDecimalU16InRange(const String &raw, uint16_t minimum,
   if (value < minimum) return false;
   out = (uint16_t)value;
   return true;
+}
+
+// POST /api/wifi/boot-window?minutes=0..240 — how long the radio may stay
+// visible after the board powered on. 0 = no limit (the radio stays up
+// forever). The window is measured from boot, so a new value applies from the
+// moment the board came up, not from the moment it was saved.
+static void httpWifiBootWindowApply() {
+  if (!wifiBootWindowService()) {
+    server.send(409, "application/json", "{\"ok\":false,\"error\":\"boot window expired\"}");
+    return;
+  }
+  if (!server.hasArg("minutes")) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"missing minutes\"}");
+    return;
+  }
+  uint16_t minutes = 0;
+  if (!httpDecimalU16InRange(server.arg("minutes"), 0u,
+                             WIFI_BOOT_WINDOW_MAX_MINUTES_PURE, minutes)) {
+    server.send(400, "application/json",
+                "{\"ok\":false,\"error\":\"minutes must be 0..240\"}");
+    return;
+  }
+  if (!wifiBootWindowPersist(minutes)) {
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"NVS write failed\"}");
+    return;
+  }
+  wifiBootWindowMinutes = minutes;
+  String j;
+  j.reserve(160);
+  JsonWriterArduino jw(j);
+  jw.boolean("ok", true);
+  wifiWriteBootWindowStatus(jw);
+  jw.finish();
+  server.send(200, "application/json", j);
+  T2CAN_SERIAL_PRINTF("WiFi: boot window set to %u min\n", (unsigned)minutes);
 }
 
 static bool httpDecimalTenthsInRange(const String &raw, int32_t minimum,
@@ -4858,14 +5009,6 @@ static void httpAppleTouchIcon() {
   server.sendHeader("Cache-Control", "no-cache");
   server.send_P(200, "image/png", (const char*)APPLE_TOUCH_ICON, APPLE_TOUCH_ICON_LEN);
 }
-static void httpLabGeistFont() {
-  server.sendHeader("Cache-Control", "no-store");
-  server.send_P(200, "font/woff2", (const char*)LAB_GEIST_FONT, LAB_GEIST_FONT_LEN);
-}
-static void httpLabGeistMonoFont() {
-  server.sendHeader("Cache-Control", "no-store");
-  server.send_P(200, "font/woff2", (const char*)LAB_GEIST_MONO_FONT, LAB_GEIST_MONO_FONT_LEN);
-}
 static void httpNagConfig() { server.send(200, "application/json", nagCfgToJson()); }
 static void httpNagStats()  { server.send(200, "application/json", nagStatsToJson()); }
 
@@ -4926,18 +5069,21 @@ static void httpNagUpdate() {
   const NagConfig previous = nc;
   bool torqueRightScrollEnabled, tsl9RightPeriodicEnabled;
   uint16_t torqueRightScrollInterval, tsl9RightPeriodicInterval;
-  uint8_t torqueRightScrollPattern;
+  uint8_t torqueRightScrollPattern, torqueRightScrollTarget;
   portENTER_CRITICAL(&nagRightScrollMux);
   torqueRightScrollEnabled = nagTorqueRightScrollEnabled;
   torqueRightScrollInterval = nagTorqueRightScrollIntervalSeconds;
   torqueRightScrollPattern =
       nagRightScrollPatternSanitize(nagTorqueRightScrollPattern);
+  torqueRightScrollTarget =
+      nagRightScrollTargetSanitize(nagTorqueRightScrollTarget);
   tsl9RightPeriodicEnabled = nagTsl9RightPeriodicEnabled;
   tsl9RightPeriodicInterval = nagTsl9RightPeriodicIntervalSeconds;
   portEXIT_CRITICAL(&nagRightScrollMux);
   const bool previousTorqueRightScrollEnabled = torqueRightScrollEnabled;
   const uint16_t previousTorqueRightScrollInterval = torqueRightScrollInterval;
   const uint8_t previousTorqueRightScrollPattern = torqueRightScrollPattern;
+  const uint8_t previousTorqueRightScrollTarget = torqueRightScrollTarget;
   const bool previousTsl9RightPeriodicEnabled = tsl9RightPeriodicEnabled;
   const uint16_t previousTsl9RightPeriodicInterval = tsl9RightPeriodicInterval;
   nagCfgApplyActiveProfilePolicy(nc, false);
@@ -5006,12 +5152,27 @@ static void httpNagUpdate() {
   }
   if (server.hasArg("torqueRightScrollPattern")) {
     const String raw = server.arg("torqueRightScrollPattern");
-    if (raw != "0" && raw != "1") {
-      server.send(400, "application/json", "{\"ok\":false,\"error\":\"torqueRightScrollPattern must be 0 or 1\"}");
+    if (raw != "0" && raw != "1" && raw != "2") {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"torqueRightScrollPattern must be 0, 1 or 2\"}");
       return;
     }
     torqueRightScrollPattern =
         nagRightScrollPatternSanitize((uint8_t)raw.toInt());
+  }
+  if (server.hasArg("torqueRightScrollTarget")) {
+    const String raw = server.arg("torqueRightScrollTarget");
+    if (raw != "0" && raw != "1") {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"torqueRightScrollTarget must be 0 (volume) or 1 (speed)\"}");
+      return;
+    }
+    torqueRightScrollTarget =
+        nagRightScrollTargetSanitize((uint8_t)raw.toInt());
+  }
+  if (!nagTorqueScrollTargetSupported(torqueRightScrollTarget) &&
+      (server.hasArg("torqueRightScrollTarget") ||
+       (server.hasArg("torqueRightScrollEnabled") && torqueRightScrollEnabled))) {
+    server.send(409, "application/json", "{\"ok\":false,\"error\":\"Volume scroll is unavailable on this profile\"}");
+    return;
   }
   if (server.hasArg("tsl9RightPeriodicEnabled")) {
     const String raw = server.arg("tsl9RightPeriodicEnabled");
@@ -5120,6 +5281,7 @@ static void httpNagUpdate() {
       previousTorqueRightScrollEnabled != torqueRightScrollEnabled ||
       previousTorqueRightScrollInterval != torqueRightScrollInterval ||
       previousTorqueRightScrollPattern != torqueRightScrollPattern ||
+      previousTorqueRightScrollTarget != torqueRightScrollTarget ||
       previousTsl9RightPeriodicEnabled != tsl9RightPeriodicEnabled ||
       previousTsl9RightPeriodicInterval != tsl9RightPeriodicInterval ||
       nagMethodSanitizePure(previous.method) != nagMethodSanitizePure(nc.method) ||
@@ -5140,6 +5302,24 @@ static void httpNagUpdate() {
     if (inputTransportChanged) setCanTxAdministrativeHold(false);
     server.send(500, "application/json", "{\"ok\":false,\"error\":\"Settings could not be saved\"}"); return;
   }
+  if (torqueRightScrollTarget != previousTorqueRightScrollTarget) {
+    // The knob choice lives in its own key, outside the versioned blob.
+    if (!nagRightScrollTargetPersist(torqueRightScrollTarget)) {
+      if (inputTransportChanged) setCanTxAdministrativeHold(false);
+      server.send(500, "application/json", "{\"ok\":false,\"error\":\"Scroll target could not be saved\"}"); return;
+    }
+  }
+  if (torqueRightScrollPattern != previousTorqueRightScrollPattern) {
+    // The owner picked a waveform in the panel. From now on the stored choice
+    // wins and the DOWN-UP default stops forcing itself on every boot.
+    if (!nagRightScrollOwnerChoicePersist()) {
+      if (inputTransportChanged) setCanTxAdministrativeHold(false);
+      server.send(500, "application/json", "{\"ok\":false,\"error\":\"Scroll waveform could not be saved\"}"); return;
+    }
+  }
+  portENTER_CRITICAL(&nagRightScrollMux);
+  nagTorqueRightScrollTarget = torqueRightScrollTarget;
+  portEXIT_CRITICAL(&nagRightScrollMux);
   nagScrollRuntimeRestore(nextScroll);
   if (tsl9TransportChanged) nagTsl9RuntimeReset();
   nagCfgCommit(nc);
@@ -6555,6 +6735,7 @@ static String homeFastSnapshotToJson() {
   jw.string("canStateName", twaiHomeOk ? twaiStateName(twaiHome.state) : "UNAVAILABLE");
   jw.endObject();
   jw.beginObject("cantraffic");
+  writeCanAStartupDiagnostics(jw);
   jw.boolean("mcpTrafficSeen", traffic.mcpSeen);
   jw.boolean("mcpTrafficOnline", traffic.mcpOnline);
   jw.u32("mcpTrafficAgeMs", traffic.mcpAgeMs);
@@ -6926,6 +7107,7 @@ static String homeSnapshotToJson() {
   jw.endObject();
 
   jw.beginObject("cantraffic");
+  writeCanAStartupDiagnostics(jw);
   jw.boolean("mcpTrafficSeen", traffic.mcpSeen);
   jw.boolean("mcpTrafficOnline", traffic.mcpOnline);
   jw.u32("mcpTrafficAgeMs", traffic.mcpAgeMs);
@@ -7245,8 +7427,12 @@ static void httpResetRuntimeStats() {
   server.send(200, "application/json", "{\"ok\":true,\"action\":\"runtime-stats-reset\"}");
 }
 
-static void webTask(void *arg) {
+static bool wifiStartForBoot() {
   T2CAN_SERIAL_PRINTLN("WiFi: Starting AP...");
+  // How long the radio may stay visible after this power-on. Loaded before the
+  // AP comes up so the window is already known when the first client joins.
+  wifiBootWindowLoad();
+  if (!wifiBootWindowService()) return false;
   // AP-first: never wipe the radio before bringing the dashboard AP up. The
   // uplink is optional and is queued only after the AP answers, so a missing
   // car hotspot cannot delay or hide the dashboard after a power-up.
@@ -7262,6 +7448,7 @@ static void webTask(void *arg) {
   wifiApLoadChannel();
   uint8_t apAttempts = 0;
   while (!wifiApActivate(ssid, password, true)) {
+    if (!wifiBootWindowService()) return false;
     T2CAN_SERIAL_PRINTLN("WiFi: Failed to start AP, retrying...");
     // Re-creating the AP on a radio that failed to start is not always enough.
     // Cycle the driver once in a while, but never reboot: a unit that cannot
@@ -7270,11 +7457,16 @@ static void webTask(void *arg) {
       T2CAN_SERIAL_PRINTLN("WiFi: cycling radio after repeated AP start failures");
       WiFi.mode(WIFI_OFF);
       vTaskDelay(pdMS_TO_TICKS(500));
+      if (!wifiBootWindowService()) return false;
       WiFi.mode(WIFI_AP_STA);
       vTaskDelay(pdMS_TO_TICKS(500));
     }
-    vTaskDelay(pdMS_TO_TICKS(3000));
+    for (uint8_t wait = 0; wait < 3; ++wait) {
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      if (!wifiBootWindowService()) return false;
+    }
   }
+  if (!wifiBootWindowService()) return false;
 #if T2CAN_SERIAL_DIAGNOSTICS
   IPAddress ip = WiFi.softAPIP();
 #endif
@@ -7293,10 +7485,13 @@ static void webTask(void *arg) {
   }
 #endif
 
+  return true;
+}
+
+static void webTask(void *arg) {
+  const bool wifiStarted = wifiStartForBoot();
   server.on("/", HTTP_GET, httpRoot);
   server.on("/apple-touch-icon.png", HTTP_GET, httpAppleTouchIcon);
-  server.on("/fonts/geist-lab.woff2", HTTP_GET, httpLabGeistFont);
-  server.on("/fonts/geist-mono-lab.woff2", HTTP_GET, httpLabGeistMonoFont);
   server.on("/api/profile/status", HTTP_GET, httpProfileStatus);
   server.on("/api/profile/select", HTTP_POST, httpProfileSelect);
   server.on("/api/system/factory-reset", HTTP_POST, httpFactoryReset);
@@ -7309,6 +7504,7 @@ static void webTask(void *arg) {
   server.on("/api/wifi/sta/clear", HTTP_POST, httpWifiStaClear);
   server.on("/api/wifi/sta/napt", HTTP_POST, httpWifiNaptApply);
   server.on("/api/wifi/ap/park", HTTP_POST, httpWifiApParkApply);
+  server.on("/api/wifi/boot-window", HTTP_POST, httpWifiBootWindowApply);
   server.on("/api/fwupdate/status", HTTP_GET, httpFwUpdateStatus);
   server.on("/api/fwupdate/check", HTTP_POST, httpFwUpdateCheck);
   server.on("/api/fwupdate/auto", HTTP_POST, httpFwUpdateAuto);
@@ -7429,7 +7625,7 @@ static void webTask(void *arg) {
   // release build shortens them via -D (see Compile-T2CAN-Variants.ps1 and
   // tools/release.py). CAN runs on its own task and core, so this only bounds
   // dashboard latency, never frame timing.
-  server.begin();
+  if (wifiStarted && wifiBootWindowService()) server.begin();
 
   uint32_t lastStaServiceMs = 0;
   uint32_t webLastPassMs = (uint32_t)millis();
@@ -7443,9 +7639,9 @@ static void webTask(void *arg) {
       webStageUs[stage] += nowUs - webStageMark;
       webStageMark = nowUs;
     };
-    server.handleClient();
+    if (wifiBootWindowService()) server.handleClient();
     webStageClose(WEB_STAGE_HTTP);
-    captivePortalService();
+    if (wifiBootWindowService()) captivePortalService();
     webStageClose(WEB_STAGE_PORTAL);
     // One cheap check per pass; the actual join work is throttled internally.
     if ((uint32_t)(millis() - lastStaServiceMs) >= 1000u) {
@@ -7456,7 +7652,7 @@ static void webTask(void *arg) {
       // can stretch a pass by a second, which is harmless for CAN but not
       // free; only units whose owner opted in pay for it. A finished download
       // reboots on a later pass so the HTTP response leaves the socket first.
-      if (fwUpdateAutoEnabled && !otaInProgress &&
+      if (fwUpdateAutoEnabled && !otaInProgress && wifiWindowState == WifiWindowState::Open &&
           WiFi.status() == WL_CONNECTED &&
           (!fwUpdateLastCheckMs ||
            (uint32_t)(millis() - fwUpdateLastCheckMs) >= 86400000u)) {

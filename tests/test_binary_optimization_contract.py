@@ -44,9 +44,10 @@ class BinaryOptimizationContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             source = Path(temp_dir) / "dashboard_source.html"
             header = Path(temp_dir) / "index_html.h"
-            source.write_text("<!doctype html><title>TESLA UNLOCK</title>", encoding="utf-8")
+            source.write_text('<!doctype html><html lang="zh-CN"><title>设置</title></html>', encoding="utf-8")
             exact_limit_compressor = SimpleNamespace(compress=lambda _payload: b"x" * 100_000)
             with (
+                mock.patch("sys.argv", ["build_dashboard.py"]),
                 mock.patch.object(BUILD_DASHBOARD, "SOURCE", source),
                 mock.patch.object(BUILD_DASHBOARD, "HEADER", header),
                 mock.patch.object(BUILD_DASHBOARD, "zopfli_gzip", exact_limit_compressor),
@@ -58,9 +59,10 @@ class BinaryOptimizationContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             source = Path(temp_dir) / "dashboard_source.html"
             header = Path(temp_dir) / "index_html.h"
-            source.write_text("<!doctype html><title>TESLA UNLOCK</title>", encoding="utf-8")
+            source.write_text('<!doctype html><html lang="zh-CN"><title>设置</title></html>', encoding="utf-8")
             below_limit_compressor = SimpleNamespace(compress=lambda _payload: b"x" * 99_999)
             with (
+                mock.patch("sys.argv", ["build_dashboard.py"]),
                 mock.patch.object(BUILD_DASHBOARD, "SOURCE", source),
                 mock.patch.object(BUILD_DASHBOARD, "HEADER", header),
                 mock.patch.object(BUILD_DASHBOARD, "zopfli_gzip", below_limit_compressor),
@@ -74,19 +76,24 @@ class BinaryOptimizationContract(unittest.TestCase):
         self.assertIsNotNone(match, "embedded dashboard array is missing")
         payload = bytes(int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]{2})", match.group(1)))
         self.assertLess(len(payload), BUILD_DASHBOARD.MAX_EMBEDDED_GZIP_BYTES)
-        html = gzip.decompress(payload)
-        self.assertIn(b"TESLA UNLOCK", html)
+        source = BUILD_DASHBOARD.SOURCE.read_text(encoding="utf-8")
+        expected = BUILD_DASHBOARD.minify_dashboard(source).encode("utf-8")
+        self.assertTrue(gzip.decompress(payload) == expected, "Embedded dashboard differs from its source")
 
-    def test_embedded_lab_fonts_stay_under_35000_bytes(self):
-        header = (ROOT / "lab_fonts.h").read_text(encoding="utf-8")
-        payloads = []
-        for name in ("LAB_GEIST_FONT", "LAB_GEIST_MONO_FONT"):
-            match = re.search(rf"{name}\[\].*?=\s*\{{(.*?)\}};", header, re.S)
-            self.assertIsNotNone(match, f"{name} array is missing")
-            payload = bytes(int(value, 16) for value in re.findall(r"0x([0-9A-Fa-f]{2})", match.group(1)))
-            self.assertEqual(payload[:4], b"wOF2", f"{name} is not a WOFF2 font")
-            payloads.append(payload)
-        self.assertLessEqual(sum(map(len, payloads)), 35_000)
+    def test_firmware_has_no_embedded_font_assets(self):
+        sketch = next(ROOT.glob("*.ino")).read_text(encoding="utf-8")
+        routes = (ROOT / "web_api.h").read_text(encoding="utf-8")
+        self.assertFalse('#include "lab_fonts.h"' in sketch, "Sketch still includes the font arrays")
+        for name in ("LAB_GEIST_FONT", "LAB_GEIST_MONO_FONT", "/fonts/geist"):
+            self.assertFalse(name in routes, f"Firmware still references {name}")
+
+        header = (ROOT / "index_html.h").read_text(encoding="utf-8")
+        array = re.search(r"INDEX_HTML_GZ\[\].*?=\s*\{(.*?)\};", header, re.S)
+        self.assertIsNotNone(array)
+        html = gzip.decompress(bytes.fromhex("".join(re.findall(r"0x([0-9a-f]{2})", array[1], re.I))))
+        self.assertFalse(b"@font-face" in html, "Embedded CSS still declares a web font")
+        self.assertFalse(b"/fonts/geist" in html, "Embedded dashboard still references firmware fonts")
+        self.assertTrue(b"system-ui" in html, "Embedded CSS is missing the system font stack")
 
 
 if __name__ == "__main__":

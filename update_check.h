@@ -174,7 +174,7 @@ static bool fwUpdateReadAll(WiFiClientSecure &client, String &out,
                             size_t maxBytes, uint32_t deadlineMs) {
   uint8_t buf[512];
   while (client.connected() || client.available()) {
-    if ((int32_t)(millis() - deadlineMs) >= 0) return false;
+    if (!wifiBootWindowService() || (int32_t)(millis() - deadlineMs) >= 0) return false;
     const int n = client.read(buf, sizeof(buf));
     if (n < 0) return false;
     if (n == 0) {
@@ -193,6 +193,7 @@ static int fwUpdateHttpGet(const String &host, const String &path,
                            String &body, size_t maxBytes,
                            uint32_t connectTimeoutMs, uint32_t readTimeoutMs) {
   body = "";
+  if (!wifiBootWindowService()) return 0;
   WiFiClientSecure client;
   client.useBuiltinCACertBundle();
   client.setTimeout(readTimeoutMs);
@@ -208,7 +209,7 @@ static int fwUpdateHttpGet(const String &host, const String &path,
   String headers;
   const uint32_t headerDeadline = millis() + connectTimeoutMs;
   while (headers.indexOf("\r\n\r\n") < 0) {
-    if ((int32_t)(millis() - headerDeadline) >= 0) {
+    if (!wifiBootWindowService() || (int32_t)(millis() - headerDeadline) >= 0) {
       client.stop();
       return 0;
     }
@@ -429,6 +430,10 @@ static bool fwUpdateRunCheck(String *errorOut) {
 static bool fwUpdateInstallOnce(const String &url, const FwUpdateAsset &asset,
                                 String *errorOut, String *redirectOut) {
   redirectOut->remove(0);
+  if (!wifiBootWindowService()) {
+    if (errorOut) *errorOut = "Wi-Fi maintenance window expired";
+    return false;
+  }
   const int schemeEnd = url.indexOf("://");
   if (schemeEnd <= 0 || url.substring(0, schemeEnd) != "https") {
     if (errorOut) *errorOut = "asset URL is not https";
@@ -458,6 +463,11 @@ static bool fwUpdateInstallOnce(const String &url, const FwUpdateAsset &asset,
   String headers;
   const uint32_t headerDeadline = millis() + FW_UPDATE_CONNECT_TIMEOUT_MS;
   while (headers.indexOf("\r\n\r\n") < 0) {
+    if (!wifiBootWindowService()) {
+      client.stop();
+      if (errorOut) *errorOut = "Wi-Fi maintenance window expired";
+      return false;
+    }
     if (fwUpdateTimeReached(millis(), headerDeadline)) {
       client.stop();
       if (errorOut) *errorOut = "download header timeout";
@@ -528,6 +538,7 @@ static bool fwUpdateInstallOnce(const String &url, const FwUpdateAsset &asset,
   uint32_t chunkLeft = 0;
   fwUpdateInstallBytes = 0;
   while (client.connected() || client.available()) {
+    if (!wifiBootWindowService()) { ok = false; break; }
     const int n = client.read(buf, sizeof(buf));
     if (n < 0) { ok = false; break; }
     if (n == 0) {

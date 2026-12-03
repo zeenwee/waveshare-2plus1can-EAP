@@ -71,6 +71,7 @@ void canATraceRecordTx(const can_frame*, McpTxResultReason, MCP2515::ERROR, uint
 void canBTraceRecordTx(const twai_message_t*, esp_err_t, uint8_t) {}
 void researchCaptureObserveTxVh(uint16_t, uint8_t, const uint8_t*, bool) {}
 bool canTxAdministrativeHold=false, mcpReady=true, twaiReady=true;
+bool canTxPhysicalInputsReadyLocked(){return true;}
 bool labMenuEnabled=true, r79Active=true, admission=true, summonHeartbeatOverrideEnabled=false;
 int lab3f8Mux=0;
 volatile uint32_t lab3f8Generation=1;

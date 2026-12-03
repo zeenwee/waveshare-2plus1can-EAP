@@ -27,6 +27,8 @@ static void invalidateCanTxStateInternal(uint8_t invalidatedBusMask) {
   const bool barrierLocked = canTxBarrierMutex &&
                              xSemaphoreTake(canTxBarrierMutex, portMAX_DELAY) == pdTRUE;
   if (barrierLocked) {
+    if (invalidatedBusMask & SUMMON_BUS_A) canTxLastValidAUs = 0;
+    if (invalidatedBusMask & SUMMON_BUS_B) canTxLastValidBUs = 0;
     const uint8_t preserved = canTxPreservedFreshMaskPure(
         canTxBarrierState.freshMask, invalidatedBusMask, physicalFreshMask);
     canTxBarrierInvalidatePreservePure(canTxBarrierState, preserved);
@@ -387,13 +389,11 @@ static void canTaskMcp(void* arg) {
     canTaskMcpHeartbeatMs = loopStartMs;
     canTaskDiagnosticsHeartbeatPure(canTaskMcpDiagnostics, loopStartMs,
                                     (uint32_t)micros());
-    if (canTasksStopping || canMaintenanceActive()) {
+    if ((canTaskStopToken() & 1U) || canMaintenanceActive()) {
       canTaskDiagnosticsEnterStagePure(canTaskMcpDiagnostics,
                                        CAN_TASK_STAGE_QUIESCE,
                                        (uint32_t)millis());
-      canTaskMcpQuiesced = true;
-      while (canTasksStopping || canMaintenanceActive()) vTaskDelay(pdMS_TO_TICKS(5));
-      canTaskMcpQuiesced = false;
+      canWaitForTaskResume(canTaskMcpStopAck);
       continue;
     }
     // ── BOUNDED READ LOOP ──
@@ -410,12 +410,16 @@ static void canTaskMcp(void* arg) {
                                      (uint32_t)millis());
     while (processed < MCP_RX_BUDGET && !noMoreFrames) {
       const uint32_t countryRxEpoch = canTxEpochSnapshot();
+      const int64_t batchStartUs = ws2chDualRxRequired ? esp_timer_get_time() : 0;
       uint8_t batch = 0;
       while (batch < readBatchBudget &&
              processed + batch < MCP_RX_BUDGET &&
              Can_A.readMessage(&prefetched[batch]) == MCP2515::ERROR_OK) {
         prefetchedRxMs[batch] = (uint32_t)millis();
         const struct can_frame &raw = prefetched[batch];
+        if (ws2chDualRxRequired && !canUsbPassive() &&
+            (raw.can_id & ~0x7FFUL) == 0 && raw.can_dlc > 0 && raw.can_dlc <= 8)
+          canTxObservePhysicalRx(CAN_TX_FRESH_PARTY, countryRxEpoch, batchStartUs);
         canUsbObserve(0, raw.can_id & ((raw.can_id & 0x80000000UL) ? 0x1FFFFFFFUL : 0x7FFUL),
             ((raw.can_id & 0x80000000UL) ? 1 : 0) | ((raw.can_id & 0x40000000UL) ? 2 : 0),
             raw.can_dlc, raw.data);
@@ -558,9 +562,9 @@ static void canTaskMcp(void* arg) {
         T2CAN_SERIAL_PRINTLN("[CAN A] RX overflow flags cleared");
       }
 
-      // 2) REAL bus-off via EFLG_TXBO (not only TX failures).
-      uint8_t consecutive = mcpTxFailConsecutive;
-      bool busOff = (eflg & MCP2515::EFLG_TXBO) || (consecutive > 5);
+      // Driver enqueue failures are warnings. Only the controller can report bus-off.
+      const uint8_t consecutive = mcpTxFailConsecutive;
+      const bool busOff = (eflg & MCP2515::EFLG_TXBO) != 0;
 
       if (busOff) {
         const bool newlyObservedBusOff = mcpState != 2;
@@ -601,13 +605,11 @@ static void canTaskTwai(void* arg) {
     canTaskTwaiHeartbeatMs = loopStartMs;
     canTaskDiagnosticsHeartbeatPure(canTaskTwaiDiagnostics, loopStartMs,
                                     (uint32_t)micros());
-    if (canTasksStopping || canMaintenanceActive()) {
+    if ((canTaskStopToken() & 1U) || canMaintenanceActive()) {
       canTaskDiagnosticsEnterStagePure(canTaskTwaiDiagnostics,
                                        CAN_TASK_STAGE_QUIESCE,
                                        (uint32_t)millis());
-      canTaskTwaiQuiesced = true;
-      while (canTasksStopping || canMaintenanceActive()) vTaskDelay(pdMS_TO_TICKS(5));
-      canTaskTwaiQuiesced = false;
+      canWaitForTaskResume(canTaskTwaiStopAck);
       continue;
     }
     // Drain completion/error alerts before the potentially busy RX batch so
@@ -622,10 +624,14 @@ static void canTaskTwai(void* arg) {
                                      CAN_TASK_STAGE_RECEIVE,
                                      (uint32_t)millis());
     uint32_t countryRxEpoch = canTxEpochSnapshot();
+    int64_t rxStartUs = ws2chDualRxRequired ? esp_timer_get_time() : 0;
     esp_err_t rxResult = twai_receive(&f, pdMS_TO_TICKS(2));
     uint32_t stockRxMs = (uint32_t)millis();
     while (rxBudget < TWAI_RX_DRAIN_BUDGET && rxResult == ESP_OK) {
       rxBudget++;
+      if (ws2chDualRxRequired && !canUsbPassive() && !f.extd && !f.rtr &&
+          f.identifier <= 0x7FFu && f.data_length_code > 0 && f.data_length_code <= 8)
+        canTxObservePhysicalRx(CAN_TX_FRESH_VH, countryRxEpoch, rxStartUs);
       canUsbObserve(1, f.identifier, (f.extd ? 1 : 0) | (f.rtr ? 2 : 0),
                     f.data_length_code, f.data);
       canTaskDiagnosticsEnterStagePure(canTaskTwaiDiagnostics,
@@ -762,6 +768,7 @@ static void canTaskTwai(void* arg) {
                                        CAN_TASK_STAGE_RECEIVE,
                                        (uint32_t)millis());
       countryRxEpoch = canTxEpochSnapshot();
+      rxStartUs = ws2chDualRxRequired ? esp_timer_get_time() : 0;
       rxResult = rxBudget < TWAI_RX_DRAIN_BUDGET ? twai_receive(&f, 0) : ESP_ERR_TIMEOUT;
       stockRxMs = (uint32_t)millis();
     }
@@ -1135,8 +1142,8 @@ static bool prepareCanForMaintenance() {
     vTaskDelay(pdMS_TO_TICKS(5));
   }
   started = (uint32_t)millis();
-  while ((canTaskMcpHandle && !canTaskMcpQuiesced) ||
-         (canTaskTwaiHandle && !canTaskTwaiQuiesced)) {
+  const uint32_t stopToken = canRequestTaskStop();
+  while (!canAllTasksParked(stopToken)) {
     if ((uint32_t)((uint32_t)millis() - started) >= 500u) return finish(false);
     vTaskDelay(pdMS_TO_TICKS(5));
   }
@@ -1189,17 +1196,11 @@ static void restartT2CanSafely() {
   ESP.restart();
 }
 
-static void recoveryStopCanTasks() {
-  canTasksStopping = true;
-  canTaskMcpQuiesced = false;
-  canTaskTwaiQuiesced = false;
-
-  uint32_t start = (uint32_t)millis();
-  // 单 CAN 模式：CAN A 任务不存在，不会自行归位 —— 不要空等 300 ms。
-  const bool mcpTaskExists = (canTaskMcpHandle != nullptr);
-  while ((!canTaskMcpQuiesced || !canTaskTwaiQuiesced) &&
-         (uint32_t)((uint32_t)millis() - start) < 300) {
-    if (!mcpTaskExists && canTaskTwaiQuiesced) break;
+static bool recoveryStopCanTasks() {
+  const uint32_t stopToken = canRequestTaskStop();
+  const uint32_t start = (uint32_t)millis();
+  while (!canAllTasksParked(stopToken)) {
+    if ((uint32_t)((uint32_t)millis() - start) >= 300U) return false;
     vTaskDelay(pdMS_TO_TICKS(5));
   }
 
@@ -1210,14 +1211,12 @@ static void recoveryStopCanTasks() {
   if (a) vTaskDelete(a);
   if (b) vTaskDelete(b);
 
-  canTasksStopping = false;
-  canTaskMcpQuiesced = false;
-  canTaskTwaiQuiesced = false;
   canTaskMcpHeartbeatMs = 0;
   canTaskTwaiHeartbeatMs = 0;
   canTaskDiagnosticsResetPure(canTaskMcpDiagnostics);
   canTaskDiagnosticsResetPure(canTaskTwaiDiagnostics);
   vTaskDelay(pdMS_TO_TICKS(RECOVERY_TASK_STOP_SETTLE_MS));
+  return true;
 }
 
 static bool recoveryStartCanTasks() {
@@ -1230,15 +1229,11 @@ static bool recoveryStartCanTasks() {
     }
   } else {
     canTaskMcpHandle = nullptr;
-    canTaskMcpQuiesced = true;   // 任务不存在：停止流程不必等它归位
   }
   BaseType_t b = xTaskCreatePinnedToCore(canTaskTwai, "canB", 8192, nullptr, 4, &canTaskTwaiHandle, 1);
   if (b != pdPASS) {
-    if (canTaskMcpHandle) {
-      vTaskDelete(canTaskMcpHandle);
-      canTaskMcpHandle = nullptr;
-      canTaskMcpQuiesced = false;
-    }
+    // Keep any newly created A owner reachable for the stop handshake.
+    canRequestTaskStop();
     canTaskTwaiHandle = nullptr;
     return false;
   }
@@ -1256,13 +1251,26 @@ static bool recoveryHardReinitialize(uint8_t reason, uint8_t diagReason) {
                 (unsigned long)canHardReinitCount, (unsigned)reason,
                 canRecoveryDiagnosticReasonName(diagReason));
 
+  if (!recoveryStopCanTasks()) {
+    // A non-acknowledging task may still own SPI, the TX barrier, or a driver
+    // lock. Keep it alive, inhibit further application TX and leave diagnostics
+    // accessible. The supervisor parks on the sticky maintenance request.
+    __atomic_store_n(&canMaintenanceRequested, true, __ATOMIC_RELEASE);
+    canTxAdministrativeHold = true;
+    canLastHardDiagReason = CAN_REC_TASK_QUIESCE_TIMEOUT;
+    canHardReinitFailCount++;
+    canSubsystemBusy = false;
+    bootCaptureHardFinish(bootCapHardIdx, false);
+    T2CAN_SERIAL_PRINTLN("[CAN SUP] CAN task stop timed out; TX held");
+    return false;
+  }
+
   // Preserve only the dashboard presentation. invalidateCanTxStateForFullRecovery()
   // still closes every functional AP/NOA gate before the controllers restart.
   portENTER_CRITICAL(&stateMux);
   apDisplayBeginHardInitPure(apDisplayHold, (uint32_t)millis());
   portEXIT_CRITICAL(&stateMux);
 
-  recoveryStopCanTasks();
   invalidateCanTxStateForFullRecovery();
   bool aOk = recoveryMcpColdInit();
   bool bOk = recoveryTwaiFullReinit();
@@ -1274,6 +1282,7 @@ static bool recoveryHardReinitialize(uint8_t reason, uint8_t diagReason) {
   recoveryOneBusStaleStartMs = 0;
   recoveryWakeAcquireStartMs = (reason == CAN_SUP_HARD_ACQUIRE || recoveryEverBothActive)
                                  ? (uint32_t)millis() : 0;
+  if (tasksOk) canReleaseTaskStop();
   canSubsystemBusy = false;
 
   if (!(aOk && bOk && tasksOk)) {
@@ -1299,24 +1308,23 @@ static void canUsbModeService() {
   bool ok = false;
   if (!canMaintenanceActive() && !canSubsystemBusy) {
     canSubsystemBusy = true;
-    canTasksStopping = true;
+    const uint32_t stopToken = canRequestTaskStop();
     const uint32_t started = (uint32_t)millis();
-    while ((!canTaskMcpQuiesced || !canTaskTwaiQuiesced) &&
+    while (!canAllTasksParked(stopToken) &&
            (uint32_t)((uint32_t)millis() - started) < 1000U)
       vTaskDelay(pdMS_TO_TICKS(5));
     // Never delete a task that may still own SPI or touch the TWAI driver.
-    if (canTaskMcpQuiesced && canTaskTwaiQuiesced) {
+    if (canAllTasksParked(stopToken)) {
       if (canTaskMcpHandle) vTaskDelete(canTaskMcpHandle);
       if (canTaskTwaiHandle) vTaskDelete(canTaskTwaiHandle);
       canTaskMcpHandle = canTaskTwaiHandle = nullptr;
       invalidateCanTxStateForFullRecovery();
       const bool aOk = recoveryMcpColdInit();
       const bool bOk = recoveryTwaiFullReinit();
-      canTasksStopping = false;
-      canTaskMcpQuiesced = canTaskTwaiQuiesced = false;
       lastCanAFrameMs = lastCanBFrameMs = 0;
       canInitTime = (uint32_t)millis();
       ok = aOk && bOk && recoveryStartCanTasks();
+      if (ok) canReleaseTaskStop();
       // Leaving PASSIVE is persisted only after the hardware transition succeeds.
       if (ok && !canUsbPassive()) ok = canUsbSaveMode(false);
     }
@@ -1395,10 +1403,32 @@ static void canSupervisorTask(void* arg) {
         requestCanSubsystemRestart(CAN_SUP_HARD_STALE, CAN_REC_TASK_HEARTBEAT_TIMEOUT);
       }
 
-      bool aFresh = recoveryFresh(now, lastCanAFrameMs, RECOVERY_BUS_FRESH_MS);
-      bool bFresh = recoveryFresh(now, lastCanBFrameMs, RECOVERY_BUS_FRESH_MS);
-      bool bothFresh = aFresh && bFresh;
-      bool anyFresh = aFresh || bFresh;
+      const uint32_t lastA = lastCanAFrameMs;
+      const uint32_t lastB = lastCanBFrameMs;
+      const uint32_t sampledAt = (uint32_t)millis();
+      const bool aFresh = recoveryFresh(sampledAt, lastA, RECOVERY_BUS_FRESH_MS);
+      const bool bFresh = recoveryFresh(sampledAt, lastB, RECOVERY_BUS_FRESH_MS);
+      const bool bothFresh = aFresh && bFresh;
+      const bool anyFresh = aFresh || bFresh;
+#if defined(BOARD_WAVESHARE_S3_CAN_2CH)
+      // Silence is a traffic observation. Keep both RX tasks running; the
+      // controller error and task-heartbeat paths own hardware recovery.
+      if (!canUsbPassive() && !activeCanAAbsent()) {
+        if (bothFresh) recoveryEverBothActive = true;
+        if (anyFresh && recoverySleeping) {
+          recoverySleeping = false;
+          // Preserve the existing wake-acquire event only for a partial wake.
+          if (!bothFresh) canRecoveryWakeCount++;
+        } else if (!anyFresh && recoveryEverBothActive && !recoverySleeping &&
+                   !recoveryFresh(sampledAt, lastA, RECOVERY_SLEEP_QUIET_MS) &&
+                   !recoveryFresh(sampledAt, lastB, RECOVERY_SLEEP_QUIET_MS)) {
+          recoverySleeping = true;
+          canRecoverySleepCount++;
+        }
+      }
+#else
+      // CAN A 已启用但这一轮恢复里从未收到过一帧。
+      const bool canASilentSinceBoot = (lastA == 0);
 
       if (canUsbPassive()) {
         // A single connected bus or sleeping vehicle is normal in survey mode.
@@ -1412,6 +1442,16 @@ static void canSupervisorTask(void* arg) {
         // CAN_SUP_HARD_ACQUIRE / CAN_REC_COLD_ACQUIRE_TIMEOUT。
         // 这正是「CAN B 一直有活帧 + CAN A 永远收不到」时那种
         // 每 11~15 秒硬拆一次 TWAI（CAN B 盲 ~163 ms）的根因。
+        recoveryOneBusStaleStartMs = 0;
+        recoveryWakeAcquireStartMs = 0;
+      } else if (canASilentSinceBoot && anyFresh) {
+        // CAN A 已启用，却一帧都没收到，而 CAN B 一直有活帧：CAN_2 很可能
+        // 没接到有流量的总线上（没接线，或该车型这条总线本来就不跑流量）。
+        //
+        // 这种状态不是故障：CAN A 的采集任务照常在跑，第一帧到达就自动回到
+        // 正常路径；CAN A 上的发送由 TX 屏障按新鲜度挡住，不影响 CAN B。
+        // 关键是不能像以前那样每隔几秒硬拆一次控制器 —— 那会把 CAN B 一起
+        // 弄瞎，正是「车机每 11~15 秒硬重启一次」的来源。
         recoveryOneBusStaleStartMs = 0;
         recoveryWakeAcquireStartMs = 0;
       } else if (bothFresh) {
@@ -1508,6 +1548,7 @@ static void canSupervisorTask(void* arg) {
           recoveryWakeAcquireStartMs = now;
         }
       }
+#endif
     }
 
     uint8_t cmd = CAN_SUP_NONE;
@@ -1520,7 +1561,7 @@ static void canSupervisorTask(void* arg) {
     portEXIT_CRITICAL(&canRecoveryMux);
 
     if (cmd != CAN_SUP_NONE && !canSubsystemBusy) {
-      if (!recoveryHardReinitialize(cmd, diagReason)) {
+      if (!recoveryHardReinitialize(cmd, diagReason) && !canMaintenanceActive()) {
         T2CAN_SERIAL_PRINTLN("[CAN SUP] subsystem recovery failed -> reboot T-2CAN");
         restartT2CanSafely();
       }

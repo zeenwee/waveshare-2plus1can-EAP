@@ -1,4 +1,5 @@
 const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),zlib=require('node:zlib');
 
 const DARWIN_SANDBOX_ARGS = [
@@ -29,9 +30,23 @@ function dashboardArtifacts(root, sourceOnly=false) {
   }
   return artifacts;
 }
-function dashboardFonts(root) {
-  const header=fs.readFileSync(path.join(root,'lab_fonts.h'),'utf8');
-  const bytes=symbol=>Buffer.from(header.match(new RegExp(`${symbol}\\[\\][^{]*\\{([\\s\\S]*?)\\};`))[1].match(/0x[\da-f]+/gi).map(x=>parseInt(x,16)));
-  return {'/fonts/geist-lab.woff2':bytes('LAB_GEIST_FONT'),'/fonts/geist-mono-lab.woff2':bytes('LAB_GEIST_MONO_FONT')};
+// Older suites use this map to serve firmware font assets.
+function dashboardFonts() {
+  return Object.create(null);
 }
-module.exports = { launchBrowser, dashboardArtifacts, dashboardFonts };
+
+function monitorSystemFonts(page) {
+  const requests = [];
+  page.on('request', request => {
+    if (request.resourceType() === 'font') requests.push(request.url());
+  });
+  return async () => {
+    const faceCount = await page.evaluate(async () => {
+      await document.fonts.ready;
+      return document.fonts.size;
+    });
+    assert.equal(faceCount, 0, 'Dashboard must use installed system fonts');
+    assert.deepEqual(requests, [], 'Dashboard must not request font assets');
+  };
+}
+module.exports = { launchBrowser, dashboardArtifacts, dashboardFonts, monitorSystemFonts };

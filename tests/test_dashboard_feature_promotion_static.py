@@ -7,12 +7,12 @@ dashboard = (root / "dashboard_source.html").read_text()
 for required in [
     "panelUlc", "panelPedalMap", "tsl9InputMode",
     "/api/ulc/stats", "/api/nag/h-profile/stats",
-    "blinkTxMode", "350 ms BURST", "/api/blinkA/tx-mode",
+    "blinkTxMode", "350 毫秒突发", "/api/blinkA/tx-mode",
     "/api/lab/auto-lane-change/stats",
-    "R79 bit18", "NOA Start Wait", "Cancel Wait",
-    "ISA Suppression", "isaSuppressionToggle", "/api/isa-suppression/config",
+    "R79 bit18", "NOA 启动等待（秒）", "取消等待（秒）",
+    "ISA 提醒抑制", "isaSuppressionToggle", "/api/isa-suppression/config",
     "driverMonitoringToggle", "/api/driver-monitoring/config",
-    "Visual Speed Control", "/api/vision-control/stats", "/api/r79/update?bit18Mode=",
+    "视觉限速控制", "/api/vision-control/stats", "/api/r79/update?bit18Mode=",
 ]:
     assert required in dashboard, f"missing promoted dashboard contract: {required}"
 
@@ -31,5 +31,5 @@ for removed in [
     assert removed not in dashboard, f"obsolete dashboard feature remains: {removed}"
 
 assert "bit 56" in dashboard and "bit 15" in dashboard
-assert "BUS OFF" in dashboard and "Single TX" in dashboard
+assert "BUS OFF" in dashboard and "发送一次" in dashboard
 print("dashboard feature promotion contract: PASS")

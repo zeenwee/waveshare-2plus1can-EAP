@@ -26,7 +26,8 @@ bool vehicleProfileSetupMode=false,vehicleProfileNvsError=false;
 bool canMaintenanceObservedCanRuntime=false;
 bool canUsbTxHeld(){return usbHeld;}
 int canSupervisorHandle=1,canTaskMcpHandle=2,canTaskTwaiHandle=3,canTxBarrierMutex=1,currentTask=9;
-bool canTaskMcpQuiesced=false,canTaskTwaiQuiesced=false,mcpReady=true,twaiReady=true;
+bool mcpReady=true,twaiReady=true;
+uint32_t canTaskStopSequence=0,canTaskMcpStopAck=0,canTaskTwaiStopAck=0;
 bool supervisorProgress=true,tasksProgress=true,lockSuccess=true;
 int statusResult=ESP_OK,stopResult=ESP_OK,uninstallResult=ESP_OK,state=TWAI_STATE_RUNNING;
 uint32_t now=0;std::vector<int> events;
@@ -35,7 +36,7 @@ uint32_t millis(){return now;}
 int xTaskGetCurrentTaskHandle(){return currentTask;}
 int xSemaphoreTake(int,int){events.push_back(1);return lockSuccess;}
 void xSemaphoreGive(int){events.push_back(2);}
-void vTaskDelay(int ticks){now+=ticks;if(supervisorProgress)canMaintenanceSupervisorParked=true;if(tasksProgress)canTaskMcpQuiesced=canTaskTwaiQuiesced=true;}
+void vTaskDelay(int ticks){now+=ticks;if(supervisorProgress)canMaintenanceSupervisorParked=true;if(tasksProgress)canTaskMcpStopAck=canTaskTwaiStopAck=canTaskStopSequence;}
 void pinMode(int pin,int){events.push_back(10+pin);}
 void digitalWrite(int pin,int){assert(pin==MCP2515_RST);events.push_back(20);}
 int twai_get_status_info(twai_status_info_t*s){events.push_back(30);s->state=state;return statusResult;}
@@ -43,7 +44,7 @@ int twai_stop(){events.push_back(31);if(stopResult==ESP_OK)state=TWAI_STATE_STOP
 int twai_driver_uninstall(){events.push_back(32);if(uninstallResult==ESP_OK)statusResult=ESP_ERR_INVALID_ARG;return uninstallResult;}
 void invalidateCanTxStateForFullRecovery(){events.push_back(40);}
 bool contains(int n){for(auto e:events)if(e==n)return true;return false;}
-void reset(){canMaintenanceObservedCanRuntime=false;vehicleProfileSetupMode=vehicleProfileNvsError=false;canMaintenanceRequested=canMaintenanceSupervisorParked=canMaintenancePreparing=canMaintenanceStopped=false;canTxAdministrativeHold=false;canSupervisorHandle=1;canTaskMcpHandle=2;canTaskTwaiHandle=3;canTxBarrierMutex=1;currentTask=9;canTaskMcpQuiesced=canTaskTwaiQuiesced=false;mcpReady=twaiReady=true;supervisorProgress=tasksProgress=lockSuccess=true;statusResult=stopResult=uninstallResult=ESP_OK;state=TWAI_STATE_RUNNING;now=0;events.clear();}
+void reset(){canMaintenanceObservedCanRuntime=false;vehicleProfileSetupMode=vehicleProfileNvsError=false;canMaintenanceRequested=canMaintenanceSupervisorParked=canMaintenancePreparing=canMaintenanceStopped=false;canTxAdministrativeHold=false;canSupervisorHandle=1;canTaskMcpHandle=2;canTaskTwaiHandle=3;canTxBarrierMutex=1;currentTask=9;canTaskStopSequence=canTaskMcpStopAck=canTaskTwaiStopAck=0;mcpReady=twaiReady=true;supervisorProgress=tasksProgress=lockSuccess=true;statusResult=stopResult=uninstallResult=ESP_OK;state=TWAI_STATE_RUNNING;now=0;events.clear();}
 void setupOnlyReset(){
  reset();vehicleProfileSetupMode=true;
  canSupervisorHandle=canTaskMcpHandle=canTaskTwaiHandle=0;
@@ -53,7 +54,10 @@ void setupOnlyReset(){
  statusResult=ESP_ERR_INVALID_ARG;
 }
 '''
-code+=extract('can_core.h','canMaintenanceActive')+extract('can_core.h','setCanTxAdministrativeHold')+extract('can_runtime.h','prepareCanForMaintenance')
+for helper in ('canMaintenanceActive', 'setCanTxAdministrativeHold', 'canTaskStopToken',
+               'canRequestTaskStop', 'canAllTasksParked'):
+ code+=extract('can_core.h',helper)
+code+=extract('can_runtime.h','prepareCanForMaintenance')
 code+=r'''
 int main(){
  reset();assert(prepareCanForMaintenance());assert(canMaintenanceStopped&&canMaintenanceRequested&&canTxAdministrativeHold&&!mcpReady&&!twaiReady);
@@ -119,7 +123,7 @@ print('maintenance stop host: 27 shutdown/setup-SDK/failure/idempotence/sticky-h
 files=list(ROOT.glob('*.h'))+list(ROOT.glob('*.ino'))
 assert sum(f.read_text().count('ESP.restart();') for f in files)==1
 runtime=(ROOT/'can_runtime.h').read_text()
-assert runtime.count('while (canTasksStopping || canMaintenanceActive())')==2
+assert runtime.count('canWaitForTaskResume(canTask')==2
 supervisor=runtime.split('static void canSupervisorTask(void* arg) {',1)[1]
 assert supervisor.index('if (canMaintenanceActive())') < supervisor.index('canRecoverySupervisorTick(now)')
 assert 'while (!prepareCanForMaintenance())' in extract('can_runtime.h','restartT2CanSafely')

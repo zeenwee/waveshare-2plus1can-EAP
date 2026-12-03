@@ -4,7 +4,7 @@
 `web/` is published to the `gh-pages` branch and is also served from the
 repository root of that branch, so every link here is relative:
   /            installer (ESP Web Tools)
-  /demo/       feature showcase (index.html, index-en.html)
+  /demo/       feature showcase (index.html)
   /demo/dashboard.html  offline dashboard mock
 """
 from __future__ import annotations
@@ -26,15 +26,9 @@ def run(script: str, *args: str) -> None:
 
 def main() -> None:
     run("build_showcase.py")
-    run("build_demo_preview.py", str(DEMO / "dashboard.html"), "--lang", "zh")
-    run("build_demo_preview.py", str(DEMO / "dashboard-en.html"), "--lang", "en")
-    (DEMO / "index.html").write_text(
-        (DEMO / "index.html").read_text(encoding="utf-8")
-        .replace('href="dashboard.html"', 'href="dashboard.html"'),
-        encoding="utf-8")
-    for name in ("index.html", "index-en.html"):
-        path = DEMO / name
-        print(f"{path.relative_to(ROOT)}: {path.stat().st_size} bytes")
+    run("build_demo_preview.py", str(DEMO / "dashboard.html"))
+    # docs/ can be published on its own; its entry point must work without web/.
+    shutil.copyfile(DEMO / "dashboard.html", ROOT / "docs" / "index.html")
 
 
 if __name__ == "__main__":

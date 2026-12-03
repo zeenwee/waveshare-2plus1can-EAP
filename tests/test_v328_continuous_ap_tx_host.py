@@ -9,6 +9,7 @@ code=r"""
 namespace MCP2515{enum ERROR{ERROR_OK,ERROR_FAIL};}
 struct can_frame{uint32_t can_id;uint8_t can_dlc,data[8];};
 int canTxBarrierMutex=1;bool locked=false,canTxAdministrativeHold=false,mcpReady=true;
+bool canTxPhysicalInputsReadyLocked(){return true;}
 constexpr int pdTRUE=1;constexpr uint8_t CAN_TX_FRESH_BOTH=3,CAN_TX_TRACE_SOURCE_DEFAULT=0;
 struct Barrier{uint32_t epoch=0;uint8_t freshMask=0;}canTxBarrierState;
 bool canTxBarrierAllowsMaskedPure(const Barrier &b,uint32_t e,uint8_t m){return b.epoch==e&&(b.freshMask&m)==m;}

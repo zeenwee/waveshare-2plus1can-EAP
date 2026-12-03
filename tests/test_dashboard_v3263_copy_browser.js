@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { launchBrowser } = require('./browser_test_runtime');
+const { launchBrowser, monitorSystemFonts } = require('./browser_test_runtime');
 const root = path.resolve(__dirname, '..');
 const output = process.env.DASHBOARD_COPY_SCREENSHOT_DIR || '/private/tmp/t2can-v3264-copy-browser';
 const descriptions = [
@@ -126,11 +126,6 @@ function array(header, name) {
 }
 const source = fs.readFileSync(path.join(root, 'dashboard_source.html'), 'utf8');
 const embedded = zlib.gunzipSync(array(fs.readFileSync(path.join(root, 'index_html.h'), 'utf8'), 'INDEX_HTML_GZ')).toString();
-const fontHeader = fs.readFileSync(path.join(root, 'lab_fonts.h'), 'utf8');
-const fonts = {
-  '/fonts/geist-lab.woff2': array(fontHeader, 'LAB_GEIST_FONT'),
-  '/fonts/geist-mono-lab.woff2': array(fontHeader, 'LAB_GEIST_MONO_FONT'),
-};
 async function navigate(page, target) {
   await page.evaluate(name => { closePanels(); if (name.startsWith('panel')) openPanel(name); else showPage(name); forcePoll(); }, target);
   await page.waitForTimeout(370);
@@ -212,23 +207,19 @@ async function saveChecks(page, variant) {
 async function validate(browser, base, variant) {
   const page = await browser.newPage({viewport:{width:390,height:1100}});
   page.on('pageerror', error => report.pageErrors.push({variant,error:error.message}));
-  const fontRequests = new Set();
+  const assertSystemFonts = monitorSystemFonts(page);
   await page.addInitScript({path:path.join(__dirname,'dashboard_v3263_copy_fixture.js')});
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.origin !== base) return route.abort();
-    const font=fonts[url.pathname];
-    if(font) fontRequests.add(url.pathname);
-    return route.fulfill({status:200,contentType:font?'font/woff2':'text/html; charset=utf-8',body:font || (variant==='embedded'?embedded:source)});
+    if (route.request().resourceType() === 'font') return route.abort();
+    return route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:variant==='embedded'?embedded:source});
   });
   try {
     await page.goto(base+'/'+variant+'?allFeatures=1');
     await page.waitForFunction(() => typeof universalBootReady !== 'undefined' && universalBootReady);
-    // Fonts are used on LAB/details; the Home screen uses the system font.
     await navigate(page,'lab');
-    await page.evaluate(async () => { await Promise.all([document.fonts.load('400 14px \"Geist\"'),document.fonts.load('400 12px \"Geist Mono\"')]); await document.fonts.ready; });
-    assert.deepEqual([...fontRequests].sort(),Object.keys(fonts).sort(),'Both firmware font URLs must be requested');
-    assert.deepEqual(await page.evaluate(() => [...document.fonts].map(face => ({family:face.family,status:face.status})).sort((a,b)=>a.family.localeCompare(b.family))),[{family:'Geist',status:'loaded'},{family:'Geist Mono',status:'loaded'}],'Both actual firmware WOFF2 fonts must load');
+    await assertSystemFonts();
     await navigate(page,'settings'); await assertDescriptions(page);
     for (const ap of ['OFF','AUTOSTEER','NOA']) {
       await page.evaluate(value => window.__t2PreviewSetAp(value), ap); await refresh(page); await assertDescriptions(page);
@@ -271,6 +262,7 @@ async function validate(browser, base, variant) {
     await refresh(page); await assertDescriptions(page);
     assert.deepEqual(await page.evaluate(() => window.__t2DemoUnhandled),[],'All dashboard APIs handled by fixture');
     report.variants[variant] = {fixedDescriptions:24,apStates:3,featureToggles:12,layoutScreens:24,validIntervalSaves:8,invalidIntervalEdits:8,reloadStable:true};
+    await assertSystemFonts();
   } finally { await page.close(); }
 }
 (async () => {

@@ -58,14 +58,11 @@ esptool --port COM3 --before usb-reset --after no-reset --baud 460800 verify-fla
 
 ## 固件
 
-固件不在本目录，需要自行编译（见 [../docs/BUILD.md](../docs/BUILD.md)），
-产物在仓库的 `Final-Build/` 下：
+当前源码按板型生成中文界面。PowerShell 构建产物在仓库的 `Final-Build/` 下（见 [构建说明](../docs/BUILD.md)）。
 
 | 文件 | 用途 |
 |---|---|
-| `T2CAN-Universal-v3.30.3-LP_YL.ws2ch.OTA.bin` | 板 1（英文界面） |
 | `T2CAN-Universal-v3.30.3-LP_YL.ws2ch.zh-CN.OTA.bin` | 板 1（中文界面） |
-| `T2CAN-Universal-v3.30.3-LP_YL.wsrs485.OTA.bin` | 板 2（英文界面） |
 | `T2CAN-Universal-v3.30.3-LP_YL.wsrs485.zh-CN.OTA.bin` | 板 2（中文界面） |
 
 `.FULLFLASH.merged.bin` 是整片 16 MB 镜像，只在板子已经变砖、或需要连引导程序

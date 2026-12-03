@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Build the Waveshare-only release: EN + ZH app images, factory images, manifest.
+"""Build the Chinese Waveshare 2CH application, factory image and manifest.
 
 Everything is reproducible from the checked-in sources:
-  1. rebuild index_html.h for EN (dashboard_source.html) and ZH
-     (zh-CN/dashboard_source_zh-CN.html) with build_dashboard.py
-  2. compile both variants with arduino-cli for the Waveshare 2CH FQBN
+  1. regenerate index_html.h from dashboard_source.html with build_dashboard.py
+  2. compile the staged Chinese sketch for the Waveshare 2CH FQBN
   3. merge bootloader + partitions + boot_app0 + app into a single 16 MB image
   4. write SHA-256 for every artifact
 
@@ -59,52 +58,27 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run([str(c) for c in cmd], check=True, text=True, **kw)
 
 
-# Both languages are built straight from their own source file. Nothing in the
-# repository is rewritten, so a failed run cannot leave dashboard_source.html
-# holding the other language (which used to silently produce a ZH image with an
-# EN filename until someone restored it by hand).
-def dashboard_variants() -> dict[str, Path]:
-    """Generate each language header from its own source into a temp dir."""
-    out = Path(tempfile.mkdtemp(prefix="t2can-dash-"))
-    sources = {
-        "en": ROOT / "dashboard_source.html",
-        "zh-CN": ROOT / "zh-CN" / "dashboard_source_zh-CN.html",
-    }
-    headers: dict[str, Path] = {}
-    for name, src in sources.items():
-        dest = out / f"index_html_{name}.h"
-        run([sys.executable, BUILD, "--source", src, "--header", dest], cwd=ROOT)
-        if not dest.is_file():
-            raise SystemExit(f"{name}: dashboard header was not generated")
-        headers[name] = dest
-    return headers
-
-
-def compile_variant(lang: str, header: Path, cli: Path, out_dir: Path,
-                    config_dir: Path | None = None) -> Path:
-    """Compile one language variant into its own sketch copy (index_html.h swapped)."""
+def compile_firmware(cli: Path, out_dir: Path, config_dir: Path | None = None) -> Path:
+    """Regenerate the Chinese dashboard and compile the isolated sketch."""
     # Arduino CLI requires the sketch directory to be named after the .ino file.
     ino = next(ROOT.glob("*.ino"))
-    lang_root = out_dir / f"lang-{lang}"
-    lang_root.mkdir(parents=True, exist_ok=True)
-    stage = lang_root / ino.stem
+    stage = out_dir / ino.stem
     shutil.copytree(
         ROOT, stage,
         ignore=shutil.ignore_patterns(
             ".git", "build*", "Final-Build", "__pycache__", "dist",
-            "node_modules", "*.pyc",
+            "node_modules", "*.pyc", "web", "flashing",
         ),
     )
-    shutil.copyfile(header, stage / "index_html.h")
-    # The updater picks its release asset by language, so the language has to
-    # be compiled in next to the dashboard it matches.
-    asset_suffix = "zh" if lang == "zh-CN" else lang
-    (stage / "fw_lang.h").write_text(
-        "#pragma once\n"
-        f'#define FW_LANG_SUFFIX "{asset_suffix}"\n',
-        encoding="utf-8",
-    )
-    build = out_dir / f"build-{lang}"
+    # The tracked build_opt.h turns C++ exceptions off for the sketch. The
+    # "build*" ignore pattern above also swallows that file, which silently
+    # produced a different (about 100 KiB larger) image than the canonical
+    # build script. Copy it explicitly so both paths agree.
+    if (ROOT / "build_opt.h").is_file():
+        shutil.copyfile(ROOT / "build_opt.h", stage / "build_opt.h")
+    run([sys.executable, BUILD, "--source", stage / "dashboard_source.html",
+         "--header", stage / "index_html.h"], cwd=ROOT)
+    build = out_dir / "build-zh-CN"
     cmd = [cli]
     if config_dir is not None:
         cmd += ["--config-dir", config_dir]
@@ -118,12 +92,11 @@ def compile_variant(lang: str, header: Path, cli: Path, out_dir: Path,
     run(cmd)
     apps = list(build.glob("*.ino.bin"))
     if len(apps) != 1:
-        raise SystemExit(f"{lang}: expected exactly one app .bin, got {apps}")
+        raise SystemExit(f"expected exactly one app .bin, got {apps}")
     return apps[0]
 
 
-def merge_factory(lang: str, app: Path, esptool: Path, partitions_dir: Path,
-                  boot_app0: Path, dest: Path) -> None:
+def merge_factory(app: Path, esptool: Path, boot_app0: Path, dest: Path) -> None:
     boot = app.parent / app.name.replace(".ino.bin", ".ino.bootloader.bin")
     parts = app.parent / app.name.replace(".ino.bin", ".ino.partitions.bin")
     for required in (boot, parts, boot_app0):
@@ -211,8 +184,6 @@ def main() -> int:
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
 
-    work = Path(tempfile.mkdtemp(prefix="t2can-build-"))
-    headers = dashboard_variants()
     manifest: dict[str, object] = {
         "tag": RELEASE_TAG,
         "version": VERSION,
@@ -225,14 +196,17 @@ def main() -> int:
         "files": {},
     }
 
-    for lang in ("en", "zh-CN"):
-        app = compile_variant(lang, headers[lang], cli, work, config_dir)
+    # Only this invocation's two named images belong to its manifest. Other
+    # files already in the output directory are archives from earlier builds.
+    with tempfile.TemporaryDirectory(prefix="t2can-build-") as tmp:
+        app = compile_firmware(cli, Path(tmp), config_dir)
         verify_image(app.parent, app)
-        suffix = "zh" if lang == "zh-CN" else "en"
-        app_dest = out / f"T2CAN-ws2ch-v{VERSION}-{suffix}.app.bin"
-        factory_dest = out / f"T2CAN-ws2ch-v{VERSION}-{suffix}.factory.bin"
+        app_dest = out / f"T2CAN-ws2ch-v{VERSION}-zh.app.bin"
+        factory_dest = out / f"T2CAN-ws2ch-v{VERSION}-zh.factory.bin"
+        factory = Path(tmp) / factory_dest.name
+        merge_factory(app, esptool, boot_app0, factory)
         shutil.copyfile(app, app_dest)
-        merge_factory(lang, app, esptool, out, boot_app0, factory_dest)
+        shutil.copyfile(factory, factory_dest)
         for f in (app_dest, factory_dest):
             manifest["files"][f.name] = {
                 "bytes": f.stat().st_size,

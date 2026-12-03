@@ -2,7 +2,7 @@
 """Build the static showcase page (web/demo) from the shipped dashboard source.
 
 Feature titles, descriptions and ordering are extracted from
-`dashboard_source.html` / `zh-CN/dashboard_source_zh-CN.html`, so the published
+`dashboard_source.html`, so the published
 site cannot drift from the firmware that actually ships. Wiring, Wi-Fi and
 download sections are static text maintained here.
 """
@@ -58,9 +58,8 @@ TITLE_RE = re.compile(r'<div class="listkey[^"]*">([^<]+)</div>')
 DESC_RE = re.compile(r'<div class="listdesc"[^>]*>([^<]*)</div>')
 
 
-def load_rows(lang: str) -> list[dict]:
-    src_path = (ROOT / "dashboard_source.html" if lang == "en"
-                else ROOT / "zh-CN" / "dashboard_source_zh-CN.html")
+def load_rows() -> list[dict]:
+    src_path = ROOT / "dashboard_source.html"
     src = src_path.read_text(encoding="utf-8")
     a = src.index('<main class="page" data-page="settings">')
     b = src.index("</main>", a)
@@ -304,7 +303,7 @@ footer a{{color:inherit}}
 
   <footer>
     <p>{board} · ESP32-S3R8 · 16 MB flash · 8 MB PSRAM</p>
-    <p><a href="https://github.com/HalfBilt/t2can-waveshare-2ch">HalfBilt/t2can-waveshare-2ch</a> · <a href="https://halfbilt.github.io/t2can-waveshare-2ch/">installer &amp; demo</a> · GPL-3.0</p>
+    <p><a href="https://github.com/zeenwee/waveshare-2plus1can-EAP">zeenwee/waveshare-2plus1can-EAP</a> · <a href="../">中文刷写页</a> · GPL-3.0</p>
     <p class="muted">Upstream: {upstream} · no-reboot idea <a href="https://github.com/baicyber/t2can-no-reboot">baicyber/t2can-no-reboot</a></p>
     <p>{note_demo}</p>
   </footer>
@@ -352,11 +351,10 @@ def main() -> None:
     upstream = upstream_slug()
     icons = theme_icons()
     OUT.mkdir(parents=True, exist_ok=True)
-    for lang, name in (("zh", "index.html"), ("en", "index-en.html")):
-        rows = load_rows(lang)
-        page = render(lang, version, rows, icons, upstream)
-        (OUT / name).write_text(page, encoding="utf-8")
-        print(f"{name}: {len(rows)} rows, {len(page)} bytes")
+    rows = load_rows()
+    page = render("zh", version, rows, icons, upstream)
+    (OUT / "index.html").write_text(page, encoding="utf-8")
+    print(f"index.html: {len(rows)} rows, {len(page)} bytes")
 
 
 if __name__ == "__main__":

@@ -29,8 +29,8 @@ constexpr int pdTRUE=1,portMAX_DELAY=10000;
 bool canUsbPassiveMode=false,canUsbTransitionHeld=false,canUsbModePending=false;
 bool canUsbModeResult=false,canUsbModeFinished=false,canTxAdministrativeRequested=false;
 volatile bool canTxAdministrativeHold=false;
-bool canMaintenanceRequested=false,canSubsystemBusy=false,canTasksStopping=false;
-bool canTaskMcpQuiesced=false,canTaskTwaiQuiesced=false,mcpReady=true,twaiReady=true;
+bool canMaintenanceRequested=false,canSubsystemBusy=false,mcpReady=true,twaiReady=true;
+uint32_t canTaskStopSequence=0,canTaskMcpStopAck=0,canTaskTwaiStopAck=0;
 int canTxBarrierMutex=1;
 void *canSupervisorHandle=(void*)1,*canTaskMcpHandle=(void*)2,*canTaskTwaiHandle=(void*)3;
 uint32_t canUsbControllerEpoch=0,lastCanAFrameMs=100,lastCanBFrameMs=100,canInitTime=0,now=0;
@@ -41,18 +41,18 @@ std::vector<int> events;
 uint32_t millis(){return now;}
 int xSemaphoreTake(int,int){if(!lockSuccess)return 0;assert(!locked);locked=true;return pdTRUE;}
 void xSemaphoreGive(int){assert(locked);locked=false;}
-void vTaskDelete(void* h){assert(canTaskMcpQuiesced&&canTaskTwaiQuiesced);events.push_back((int)(intptr_t)h);}
+void vTaskDelete(void* h){assert(canTaskMcpStopAck==canTaskStopSequence&&canTaskTwaiStopAck==canTaskStopSequence);events.push_back((int)(intptr_t)h);}
 bool canUsbSaveMode(bool p){events.push_back(p?10:11);if(saveSuccess)persisted=p;return saveSuccess;}
 void invalidateCanTxStateForFullRecovery(){events.push_back(20);assert(canTxAdministrativeHold);}
 bool recoveryMcpColdInit(){events.push_back(21);selectedA=canUsbPassiveMode;mcpReady=aSuccess;return aSuccess;}
 bool recoveryTwaiFullReinit(){events.push_back(22);selectedB=canUsbPassiveMode;twaiReady=bSuccess;if(bSuccess)++canUsbControllerEpoch;return bSuccess;}
-bool recoveryStartCanTasks(){events.push_back(23);assert(!canTasksStopping);if(taskStartSuccess){canTaskMcpHandle=(void*)2;canTaskTwaiHandle=(void*)3;}return taskStartSuccess;}
+bool recoveryStartCanTasks(){events.push_back(23);assert(canTaskStopSequence&1U);if(taskStartSuccess){canTaskMcpHandle=(void*)2;canTaskTwaiHandle=(void*)3;}return taskStartSuccess;}
 static void canUsbModeService();
-void vTaskDelay(int ticks){now+=ticks;if(inService){if(taskProgress)canTaskMcpQuiesced=canTaskTwaiQuiesced=true;}else if(serviceProgress&&canUsbModePending){inService=true;canUsbModeService();inService=false;}}
+void vTaskDelay(int ticks){now+=ticks;if(inService){if(taskProgress)canTaskMcpStopAck=canTaskTwaiStopAck=canTaskStopSequence;}else if(serviceProgress&&canUsbModePending){inService=true;canUsbModeService();inService=false;}}
 bool contains(int event){for(int e:events)if(e==event)return true;return false;}
 void reset(){canUsbPassiveMode=canUsbTransitionHeld=canUsbModePending=canUsbModeResult=canUsbModeFinished=false;
- canTxAdministrativeRequested=canTxAdministrativeHold=canMaintenanceRequested=canSubsystemBusy=canTasksStopping=false;
- canTaskMcpQuiesced=canTaskTwaiQuiesced=false;mcpReady=twaiReady=true;
+ canTxAdministrativeRequested=canTxAdministrativeHold=canMaintenanceRequested=canSubsystemBusy=false;
+ canTaskStopSequence=canTaskMcpStopAck=canTaskTwaiStopAck=0;mcpReady=twaiReady=true;
  canTxBarrierMutex=1;canSupervisorHandle=(void*)1;canTaskMcpHandle=(void*)2;canTaskTwaiHandle=(void*)3;
  canUsbControllerEpoch=now=0;lastCanAFrameMs=lastCanBFrameMs=100;canInitTime=0;
  locked=false;lockSuccess=taskProgress=aSuccess=bSuccess=taskStartSuccess=saveSuccess=serviceProgress=true;
@@ -62,6 +62,8 @@ code += extract('can_usb_logger.h', 'canUsbPassive')
 code += extract('can_usb_logger.h', 'canUsbTxHeld')
 code += extract('can_core.h', 'canMaintenanceActive')
 code += extract('can_core.h', 'setCanTxAdministrativeHold')
+for helper in ('canTaskStopToken', 'canRequestTaskStop', 'canReleaseTaskStop', 'canAllTasksParked'):
+    code += extract('can_core.h', helper)
 code += extract('can_runtime.h', 'canUsbModeService')
 code += extract('can_runtime.h', 'canUsbRequestMode')
 code += r'''
@@ -79,7 +81,10 @@ int main(){
  reset();lockSuccess=false;assert(!canUsbRequestMode(true));assert(!canUsbTransitionHeld&&!persisted&&events.empty());
  reset();saveSuccess=false;assert(!canUsbRequestMode(true));assert(canUsbTransitionHeld&&canTxAdministrativeHold&&!canUsbPassive());
  setCanTxAdministrativeHold(false);assert(canTxAdministrativeHold);
- reset();taskProgress=false;assert(!canUsbRequestMode(true));assert(!contains(2)&&!contains(21)&&canTasksStopping&&canUsbTransitionHeld&&persisted);
+ reset();taskProgress=false;assert(!canUsbRequestMode(true));assert(!contains(2)&&!contains(21)&&(canTaskStopSequence&1U)&&canUsbTransitionHeld&&persisted);
+ // Previous session's acknowledgements cannot release a second stop.
+ reset();assert(canUsbRequestMode(true));events.clear();taskProgress=false;
+ assert(!canUsbRequestMode(false));assert(!contains(2)&&!contains(3)&&!contains(21)&&canUsbTransitionHeld);
  reset();aSuccess=false;assert(!canUsbRequestMode(true));assert(contains(21)&&contains(22)&&!contains(23)&&canUsbTransitionHeld&&!mcpReady);
  reset();bSuccess=false;assert(!canUsbRequestMode(true));assert(!contains(23)&&canUsbTransitionHeld&&!twaiReady);
  reset();taskStartSuccess=false;assert(!canUsbRequestMode(true));assert(contains(23)&&canUsbTransitionHeld);
